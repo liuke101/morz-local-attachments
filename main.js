@@ -1657,6 +1657,13 @@ function isAttachmentReferenced(attachmentPath, refs) {
   );
 }
 
+function formatFileSize(bytes) {
+  if (bytes >= 1024 * 1024) {
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  return Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+
 // ---------------------------------------------------------------------------
 // Downloads and attachment writing
 // ---------------------------------------------------------------------------
@@ -3073,7 +3080,7 @@ module.exports = {
           );
           return;
         }
-        const { refs } = await scanVault();
+        const { refs } = await scanVault({ attachments });
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
         );
@@ -3125,25 +3132,23 @@ module.exports = {
           debugLog("Cannot scan references in", path, error);
         }
       }
-      if (settings.processCanvas) {
-        try {
-          const attachments = Array.isArray(options.attachments)
-            ? options.attachments
-            : await ctx.vault.attachments();
-          for (let i = 0; i < attachments.length; i++) {
-            const path = attachments[i].path;
-            if (!isCanvasPath(path)) continue;
-            try {
-              const content = await ctx.vault.read(path);
-              addFrom(collectReferencesFromContent(content, true, ""));
-              folders.add(resolveAttachmentFolder(hostPrefs, path, "", now));
-            } catch (error) {
-              debugLog("Cannot scan references in canvas", path, error);
-            }
+      try {
+        const attachments = Array.isArray(options.attachments)
+          ? options.attachments
+          : await ctx.vault.attachments();
+        for (let i = 0; i < attachments.length; i++) {
+          const path = attachments[i].path;
+          if (!isCanvasPath(path)) continue;
+          try {
+            const content = await ctx.vault.read(path);
+            addFrom(collectReferencesFromContent(content, true, ""));
+            folders.add(resolveAttachmentFolder(hostPrefs, path, "", now));
+          } catch (error) {
+            debugLog("Cannot scan references in canvas", path, error);
           }
-        } catch (error) {
-          debugLog("attachments() failed while scanning canvases:", error);
         }
+      } catch (error) {
+        debugLog("attachments() failed while scanning canvases:", error);
       }
       return { refs, folders };
     }
@@ -3316,7 +3321,7 @@ module.exports = {
             { kind: "info" }
           );
         }
-        const { refs } = await scanVault();
+        const { refs } = await scanVault({ attachments });
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
         );
@@ -3334,6 +3339,71 @@ module.exports = {
             "Remove {n} orphan file(s) from '{p}'?\nBe careful with shared attachment folders: files linked from HTML may also be listed.",
             "要从 '{p}' 移除 {n} 个孤立文件吗？\n请谨慎对待共享附件文件夹：通过 HTML 链接的文件也可能被列出。",
             { n: orphans.length, p: folder }
+          ),
+          confirmLabel: t("orphan.confirm.remove", "Remove", "移除"),
+          cancelLabel: t("common.cancel", "Cancel", "取消"),
+          danger: true,
+        });
+        if (!ok) return;
+        const removal = await deleteOrphanFiles(orphans.map((file) => file.path));
+        reportOrphanRemoval(removal, orphans.length);
+      } catch (error) {
+        reportError(error);
+      }
+    }
+
+    async function removeOrphansInVault() {
+      try {
+        if (!settings.removeOrphansCompl && typeof ctx.vault.trash !== "function") {
+          notice(
+            t(
+              "notice.trashNotAvailableForOrphans",
+              "This host cannot move files to the trash. Enable 'Remove files completely' first.",
+              "当前宿主无法将文件移至回收站。请先启用“彻底删除文件”。"
+            ),
+            { kind: "error" }
+          );
+          return;
+        }
+        if (settings.showNotifications) {
+          notice(
+            t(
+              "orphan.searching",
+              "Searching for orphaned attachments...",
+              "正在搜索孤立附件…"
+            ),
+            { kind: "info" }
+          );
+        }
+        const attachments = await ctx.vault.attachments();
+        const { refs } = await scanVault({ attachments });
+        const candidates = attachments.filter(
+          (file) =>
+            !isHiddenPath(file.path) &&
+            !isMarkdownPath(file.path) &&
+            !isCanvasPath(file.path)
+        );
+        const orphans = candidates.filter(
+          (file) => !isAttachmentReferenced(file.path, refs)
+        );
+        if (orphans.length === 0) {
+          notice(
+            t("notice.noOrphans", "No orphaned files found!", "未找到孤立附件！"),
+            { kind: "info" }
+          );
+          return;
+        }
+        const totalBytes = orphans.reduce(
+          (sum, file) => sum + (Number(file.size) || 0),
+          0
+        );
+        const ok = await ctx.ui.confirm({
+          title: t("orphan.confirm.title", "Remove orphaned attachments", "移除孤立附件"),
+          message: tf(
+            "orphan.confirm.messageVault",
+            "Remove {n} unreferenced file(s) from the vault ({size})?\nOnly files not referenced by any note or canvas are removed.",
+            "要从全库移除 {n} 个未引用文件吗？共 {size}。\n只会移除未被任何笔记或画布引用的文件。",
+            { n: orphans.length, size: formatFileSize(totalBytes) }
           ),
           confirmLabel: t("orphan.confirm.remove", "Remove", "移除"),
           cancelLabel: t("common.cancel", "Cancel", "取消"),
@@ -3568,6 +3638,16 @@ module.exports = {
         "移除指定文件夹中的孤立附件…"
       ),
       run: removeOrphansInFolder,
+    });
+
+    ctx.ui.command({
+      id: "remove-orphans-vault",
+      name: t(
+        "command.removeOrphansVault",
+        "Remove unreferenced attachments in the vault",
+        "移除全库未引用附件"
+      ),
+      run: removeOrphansInVault,
     });
 
     ctx.ui.command({
