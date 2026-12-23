@@ -60,7 +60,7 @@ Manual note-localizing actions (the commands above, the ribbon button, and the f
 | --- | --- | --- |
 | Show notifications | on | Notifications on manual and automatic processing. |
 | Context menu: download single file | on | Adds **Download this media file** to the Plugins submenu of the editor context menu. |
-| Automatic processing | on | Process notes on create, modify, and pasted or typed media links. |
+| Automatic processing | off | Process notes on create, modify, and pasted or typed media links. |
 | Automatic processing delay (seconds) | `1` | Debounce interval for automatic processing. |
 | Process new notes automatically | on | Process newly created or synced notes. |
 | Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |

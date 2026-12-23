@@ -12,7 +12,7 @@ const MEDIA_EXTENSIONS =
 const DEFAULT_SETTINGS = Object.freeze({
   showNotifications: true,
   contextMenuDownload: true,
-  realTimeUpdate: true,
+  realTimeUpdate: false,
   realTimeUpdateInterval: 1,
   processCreated: true,
   processFrontmatter: true,

@@ -119,7 +119,6 @@ function createEnv(options = {}) {
     previousWindowDescriptor = null;
   }
   let settingsStore = {
-    realTimeUpdate: false,
     ...(options.settings || {}),
   };
   const settingsChangeCbs = [];
@@ -748,6 +747,7 @@ describe("plugin surface", () => {
         ["baseFileName", "Filename only"],
       ]);
       assert.equal(env.schema.find((f) => f.key === "useMarkdownLinkFormat").value, true);
+      assert.equal(env.schema.find((f) => f.key === "realTimeUpdate").value, false);
       env.setLanguage("zh");
       const env2 = createEnv({ language: "zh" });
       await env2.activate();
@@ -1884,6 +1884,24 @@ describe("orphan cleanup", () => {
 });
 
 describe("automatic processing and lifecycle events", () => {
+  test("automatic processing is off by default", async () => {
+    const remoteNote = "![a](https://cdn.example.com/a.png)";
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.emitActiveChange([{ from: 0, to: 0, insert: remoteNote }], "user");
+        env.write("note.md", remoteNote);
+        await env.flushDebounced();
+        assert.equal(env.requests.length, 0);
+        assert.equal(env.read("note.md"), remoteNote);
+      }
+    );
+  });
+
   test("processes pasted remote link via active onChange debounce", async () => {
     const note = "";
     await withEnv(
