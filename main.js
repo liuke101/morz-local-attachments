@@ -3043,21 +3043,6 @@ module.exports = {
         const isCanvas = isCanvasPath(path);
         const fmPart = isCanvas ? "" : splitFrontmatter(content)[0];
         const hostPrefs = readHostPrefs();
-        const template = effectiveFolderTemplate(hostPrefs, fmPart);
-        const perNoteTemplate =
-          /(?:\{notename\}|\$\{filename\})/i.test(template) &&
-          !/\{date|\{time/i.test(template);
-        if (!perNoteTemplate) {
-          notice(
-            t(
-              "notice.orphanNoteSettings",
-              "This command needs a per-note attachment folder. In Morz image settings, choose \"Copy to ./${filename}.assets\" or use a custom folder template with {notename} or ${filename}. You can also use \"Remove orphaned attachments in a folder...\" instead.",
-              "此命令需要按笔记命名的附件文件夹。请在 Morz 的插入图片设置中选择“复制到 ./${filename}.assets”，或使用包含 {notename} 或 ${filename} 的自定义文件夹模板。也可以改用“移除指定文件夹中的孤立附件…”。"
-            ),
-            { kind: "warning" }
-          );
-          return;
-        }
         if (!settings.removeOrphansCompl && typeof ctx.vault.trash !== "function") {
           notice(
             t(
@@ -3086,7 +3071,7 @@ module.exports = {
           );
           return;
         }
-        const refs = collectReferencesFromContent(content, isCanvas, fmPart);
+        const refs = await collectAllReferences();
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
         );
