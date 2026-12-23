@@ -702,7 +702,6 @@ describe("plugin surface", () => {
       assert.deepEqual(ids, [
         "localize-current",
         "localize-all",
-        "localize-at-cursor",
         "remove-orphans-note-folder",
         "remove-orphans-all-note-folders",
         "remove-orphans-folder",
@@ -1669,7 +1668,7 @@ describe("Morz Images and attachments settings", () => {
   });
 });
 
-describe("context menu and cursor commands", () => {
+describe("editor context menu", () => {
   test("editor menu enabled resolves link at position and downloads only that link", async () => {
     const note = "first ![a](https://cdn.example.com/a.png)\nsecond ![b](https://cdn.example.com/b.png)\n";
     await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
@@ -1695,17 +1694,6 @@ describe("context menu and cursor commands", () => {
       { activePath: "note.md", files: { "note.md": note }, settings: { contextMenuDownload: false } },
       async (env) => {
         assert.equal(env.menus[0].enabled(note.indexOf("https://")), false);
-      }
-    );
-  });
-
-  test("command localize-at-cursor reports when no link at cursor", async () => {
-    await withEnv(
-      { activePath: "note.md", activeState: { cursor: 0 }, files: { "note.md": "plain text" } },
-      async (env) => {
-        env.setActive("note.md", 0);
-        await env.runCommand("localize-at-cursor");
-        assert.ok(env.notices.some((n) => /No remote media link/.test(n.message)));
       }
     );
   });

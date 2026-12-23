@@ -3515,52 +3515,6 @@ module.exports = {
       }
     }
 
-    async function localizeAtCursor() {
-      try {
-        const path = getActivePath();
-        if (!path) {
-          notice(
-            t("notice.openNoteFirst", "Open a saved note first.", "请先打开一条已保存的笔记。"),
-            { kind: "error" }
-          );
-          return;
-        }
-        if (isActiveReadOnly()) {
-          notice(
-            t(
-              "notice.readOnly",
-              "This document is read-only and cannot be changed.",
-              "本文档为只读，无法修改。"
-            ),
-            { kind: "error" }
-          );
-          return;
-        }
-        const text = ctx.active.text();
-        let pos = 0;
-        try {
-          pos = ctx.active.cursor().pos;
-        } catch (_error) {
-          pos = 0;
-        }
-        const target = findRemoteMediaAt(text, pos, settings);
-        if (!target) {
-          notice(
-            t(
-              "notice.noRemoteAtCursor",
-              "No remote media link at the cursor.",
-              "光标处没有远程媒体链接。"
-            ),
-            { kind: "info" }
-          );
-          return;
-        }
-        await downloadSingleMatch(path, target);
-      } catch (error) {
-        reportError(error);
-      }
-    }
-
     async function deleteOrphanFiles(paths) {
       let trashed = 0;
       let deleted = 0;
@@ -3968,16 +3922,6 @@ module.exports = {
         "本地化所有笔记的附件"
       ),
       run: localizeAll,
-    });
-
-    ctx.ui.command({
-      id: "localize-at-cursor",
-      name: t(
-        "command.localizeAtCursor",
-        "Download remote media link at cursor",
-        "下载光标处的远程媒体链接"
-      ),
-      run: localizeAtCursor,
     });
 
     ctx.ui.command({

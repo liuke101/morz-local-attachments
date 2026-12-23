@@ -46,14 +46,13 @@ All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and 
 | --- | --- |
 | Localize attachments for the current note | Process the active note. New files go to the folder resolved from Morz's image settings. |
 | Localize attachments for all notes | Confirm, then process every matching Markdown note and `.canvas` file when listed and enabled. |
-| Download remote media link at cursor | Download only the remote media link at or near the cursor. |
 | Remove orphaned attachments in this note's folder | Remove files in the folder resolved from Morz's Images and attachments settings. A file is an orphan when no note or canvas references it. |
 | Remove orphaned attachments in all notes' folders | Resolve the attachment folder of every note from Morz's Images and attachments settings. Remove files that no note or canvas references after confirmation. |
 | Remove orphaned attachments in a folder... | Ask for a workspace folder, scan all notes and canvases, then confirm removal of unreferenced files. The input defaults to the active note's folder. |
 
 The status bar ribbon button runs **Localize attachments for the current note**.
 
-Manual note-localizing actions (the commands above, the ribbon button, and the file tree menu) also collect attachments from other folders when **Collect attachments from other folders** is enabled. Automatic processing and **Download remote media link at cursor** never collect external attachments.
+Manual note-localizing actions (the commands above, the ribbon button, and the file tree menu) also collect attachments from other folders when **Collect attachments from other folders** is enabled. Automatic processing and **Download this media file** never collect external attachments.
 
 ## Settings
 
