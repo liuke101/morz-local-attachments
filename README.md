@@ -121,8 +121,8 @@ Morz handles attachment folder sync when a note is renamed. This plugin does not
 
 When **Collect attachments from other folders** is set to `copy` or `move`, localizing a note manually looks for local attachments referenced from outside that note's resolved attachment folder and brings them into the folder.
 
-- **Copy** (default) writes a copy into the attachment folder and keeps the original file.
-- **Move** writes the file into the attachment folder, rewrites links in other Markdown notes and `.canvas` files so they point to the new location relative to each note, and then removes the original. If another note that references a moved file is read-only, its matched sources are not removed. Frontmatter links in other notes are scanned in this rewrite pass even when **Process images in frontmatter** is off, so moved files do not break them.
+- **Copy** (default) writes a copy into the attachment folder and keeps the original file. Collected copies are named using Morz's **Images and attachments** **Insert file rename** setting.
+- **Move** writes the file into the attachment folder using its original file name, rewrites links in other Markdown notes and `.canvas` files so they point to the new location relative to each note, and then removes the original. If another note that references a moved file is read-only, its matched sources are not removed. Frontmatter links in other notes are scanned in this rewrite pass even when **Process images in frontmatter** is off, so moved files do not break them.
 - **Off** disables collection. Automatic processing and single-link downloads never collect.
 - Supported references include Markdown images, linked images, wiki embeds and plain wiki links, HTML `<img>`, plain Markdown links, frontmatter embeds and Markdown images (only when **Process images in frontmatter** is on), and `.canvas` file nodes.
 - Links keep their original syntax: wiki sizes and aliases, Markdown alt text and titles, HTML attributes, and the outer link of linked images are preserved. Paths follow **How to write paths in links**; Markdown paths containing spaces or parentheses are wrapped in angle brackets.

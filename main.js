@@ -2140,10 +2140,20 @@ async function collectLocalMatch(rc, notePath, match) {
       const blob = await rc.ctx.vault.readBlob(cleanSource);
       if (!blob) throw new Error("Attachment not found: " + cleanSource);
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      const baseName =
+        rc.collectMode === "copy"
+          ? await buildAttachmentBaseName(
+              rc.hostPrefs,
+              basename(cleanSource),
+              rc.noteName,
+              bytes,
+              rc.now
+            )
+          : stem(cleanSource);
       const resolved = await resolveUniqueName(
         rc.ctx,
         rc.mediaDir,
-        stem(cleanSource),
+        baseName,
         extname(cleanSource),
         bytes
       );
