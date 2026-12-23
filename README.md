@@ -32,6 +32,7 @@ Requires Morz core `0.3.21+`.
 - Uses Morz's Images and attachments settings for the attachment folder and new file names, including frontmatter folder overrides.
 - Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
+- Optionally collects attachments referenced from outside a note's attachment folder into that folder during manual localization. **Copy** (default) keeps the originals; **Move** removes them and updates links in other notes that reference them.
 - Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries. Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
 - Removes orphaned attachments in the current note's folder, in every note's folder, or in a chosen workspace folder after confirmation. Note folders follow Morz's Images and attachments settings. A file is orphaned when no note or canvas references it. Files move to the trash by default.
 - File tree menu: **Localize attachments for this note**.
@@ -55,6 +56,8 @@ All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and 
 
 The status bar ribbon button runs **Localize attachments for the current note**.
 
+Manual note-localizing actions (the commands above, the ribbon button, and the file tree menu) also collect attachments from other folders when **Collect attachments from other folders** is enabled. Automatic processing and **Download remote media link at cursor** never collect external attachments.
+
 ## Settings
 
 | Setting | Default | Notes |
@@ -66,6 +69,7 @@ The status bar ribbon button runs **Localize attachments for the current note**.
 | Process new notes automatically | on | Process newly created or synced notes. |
 | Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |
 | Process images in frontmatter | on | Localize YAML frontmatter embeds, bare media URLs, list URLs, and Markdown images. |
+| Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual note localization only. |
 | Convert HTML to Markdown | off | Convert HTML lines before localizing attachments. |
 | Preserve link captions and sizes | on | Keep alt text, wiki size suffixes, and Markdown titles. |
 | Plain paths in frontmatter | off | Write plain paths in YAML instead of `![[embed]]` values. |
@@ -112,6 +116,18 @@ New file names:
 Source names come from the decoded URL path basename. Data URLs and inline SVG blocks use `image.<ext>`. Invalid file name characters are replaced with `-`. The file extension comes from content detection. An existing file with the same name and identical bytes is reused.
 
 Morz handles attachment folder sync when a note is renamed. This plugin does not move, rename, or trash folders on note rename or delete.
+
+## Collecting external attachments
+
+When **Collect attachments from other folders** is set to `copy` or `move`, localizing a note manually looks for local attachments referenced from outside that note's resolved attachment folder and brings them into the folder.
+
+- **Copy** (default) writes a copy into the attachment folder and keeps the original file.
+- **Move** writes the file into the attachment folder, rewrites links in other Markdown notes and `.canvas` files so they point to the new location relative to each note, and then removes the original. If another note that references a moved file is read-only, its matched sources are not removed. Frontmatter links in other notes are scanned in this rewrite pass even when **Process images in frontmatter** is off, so moved files do not break them.
+- **Off** disables collection. Automatic processing and single-link downloads never collect.
+- Supported references include Markdown images, linked images, wiki embeds and plain wiki links, HTML `<img>`, plain Markdown links, frontmatter embeds and Markdown images (only when **Process images in frontmatter** is on), and `.canvas` file nodes.
+- Links keep their original syntax: wiki sizes and aliases, Markdown alt text and titles, HTML attributes, and the outer link of linked images are preserved. Paths follow **How to write paths in links**; Markdown paths containing spaces or parentheses are wrapped in angle brackets.
+- Existing files with identical bytes are reused; name collisions get a numeric suffix such as `image (1).png`.
+- References already inside the note's attachment folder are left untouched, as are hidden files, notes, canvases, unresolved links, and remote URLs.
 
 ## Differences from the Obsidian original
 

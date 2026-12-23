@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   realTimeUpdateInterval: 1,
   processCreated: true,
   processFrontmatter: true,
+  collectExternalAttachments: "copy",
   useCaptions: true,
   plainFmPaths: false,
   saveSourceUrl: "none",
@@ -37,6 +38,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 
 const SAVE_SOURCE_URL_VALUES = ["none", "link", "text", "caption"];
 const PATH_IN_TAGS_VALUES = ["fullDirPath", "onlyRelative", "baseFileName"];
+const COLLECT_EXTERNAL_VALUES = ["off", "copy", "move"];
 
 const HOST_PREF_DEFAULTS = Object.freeze({
   imageInsert: "assets",
@@ -82,6 +84,7 @@ function normalizeSettings(raw) {
     realTimeUpdateInterval: int("realTimeUpdateInterval", 1, 3600),
     processCreated: bool("processCreated"),
     processFrontmatter: bool("processFrontmatter"),
+    collectExternalAttachments: oneOf("collectExternalAttachments", COLLECT_EXTERNAL_VALUES),
     useCaptions: bool("useCaptions"),
     plainFmPaths: bool("plainFmPaths"),
     saveSourceUrl: oneOf("saveSourceUrl", SAVE_SOURCE_URL_VALUES),
@@ -1029,6 +1032,47 @@ function classifyProtocol(link) {
   return "local";
 }
 
+function hasOddBackslashesBefore(text, index) {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k--) backslashes++;
+  return backslashes % 2 === 1;
+}
+
+function parseMarkdownLinkAt(text, openIndex) {
+  const len = text.length;
+  let j = openIndex + 1;
+  let depth = 0;
+  while (j < len) {
+    const ch = text[j];
+    if (ch === "\\" && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      if (depth === 0) break;
+      depth--;
+    } else if (ch === "\n" && depth === 0) {
+      return null;
+    }
+    j++;
+  }
+  if (text[j] !== "]" || text[j + 1] !== "(") return null;
+  const label = text.slice(openIndex + 1, j);
+  if (label.startsWith("![")) return null;
+  const destInfo = parseMarkdownDestination(text, j + 2);
+  if (!destInfo) return null;
+  return {
+    label,
+    dest: destInfo.dest,
+    destStart: destInfo.destStart,
+    destEnd: destInfo.destEnd,
+    title: destInfo.title,
+    start: openIndex,
+    end: destInfo.close + 1,
+  };
+}
+
 function scanBodyMedia(text, options = {}) {
   const matches = [];
   const codeRanges = computeCodeRanges(text);
@@ -1192,16 +1236,88 @@ function scanBodyMedia(text, options = {}) {
       i += 4;
       continue;
     }
+    if (text[i] === "[") {
+      if (hasOddBackslashesBefore(text, i)) {
+        i++;
+        continue;
+      }
+      if (text[i + 1] === "[") {
+        const endIdx = text.indexOf("]]", i + 2);
+        const newlineIdx = text.indexOf("\n", i + 2);
+        if (endIdx !== -1 && (newlineIdx === -1 || endIdx < newlineIdx)) {
+          const inner = text.slice(i + 2, endIdx);
+          const pipeIdx = inner.indexOf("|");
+          const rawTarget = pipeIdx === -1 ? inner : inner.slice(0, pipeIdx);
+          const target = rawTarget.trim();
+          if (target && classifyProtocol(target) === "local") {
+            const targetStart = i + 2;
+            const targetEnd = targetStart + rawTarget.length;
+            matches.push({
+              kind: "wiki-link",
+              start: i,
+              end: endIdx + 2,
+              targetStart,
+              targetEnd,
+              link: target,
+              innerLink: target,
+              outerLink: target,
+              sourceUrl: target,
+              anchor: "",
+              caption: "",
+              attSize: "",
+              protocol: "local",
+              raw: text.slice(i, endIdx + 2),
+              isRemote: false,
+            });
+            i = endIdx + 2;
+            continue;
+          }
+        }
+        i++;
+        continue;
+      }
+      const linkInfo = parseMarkdownLinkAt(text, i);
+      if (linkInfo) {
+        if (linkInfo.dest.trim() && classifyProtocol(linkInfo.dest) === "local") {
+          matches.push({
+            kind: "md-link",
+            start: linkInfo.start,
+            end: linkInfo.end,
+            destStart: linkInfo.destStart,
+            destEnd: linkInfo.destEnd,
+            link: linkInfo.dest,
+            innerLink: linkInfo.dest,
+            outerLink: linkInfo.dest,
+            sourceUrl: linkInfo.dest,
+            anchor: linkInfo.label,
+            caption: linkInfo.title,
+            attSize: "",
+            protocol: "local",
+            raw: text.slice(linkInfo.start, linkInfo.end),
+            isRemote: false,
+          });
+          i = linkInfo.end;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
     i++;
   }
   if (options.onlyRemote) return matches.filter((m) => m.isRemote);
   return matches;
 }
 
-function frontmatterEmbedPattern() {
+function frontmatterEmbedPattern(options = {}) {
+  const linkPattern = options.includeLocal
+    ? "[^\\]\\|\\r\\n]+"
+    : "https?:\\/\\/[^\\]\\|]+";
   return new RegExp(
     "^(?<keypart>[ \\t]*(?!(?:source)[ \\t]*:)[^\\s:#'\"][^:\\r\\n]*?[ \\t]*:[ \\t]*)" +
-      "(?<q1>['\"]?)!\\[\\[(?<anchor>(?<link>https?:\\/\\/[^\\]\\|]+)(?:\\|[^\\]\\|]*)?)\\]\\](?<q2>['\"]?)",
+      "(?<q1>['\"]?)!\\[\\[(?<anchor>(?<link>" +
+      linkPattern +
+      ")(?:\\|[^\\]\\|]*)?)\\]\\](?<q2>['\"]?)",
     "gim"
   );
 }
@@ -1217,7 +1333,8 @@ function frontmatterBareUrlPattern(prefix) {
   );
 }
 
-function scanFrontmatterMedia(fmPart) {
+function scanFrontmatterMedia(fmPart, options = {}) {
+  const includeLocal = Boolean(options.includeLocal);
   const matches = [];
   const used = [];
   const overlaps = (start, end) => used.some((r) => start < r[1] && end > r[0]);
@@ -1227,12 +1344,17 @@ function scanFrontmatterMedia(fmPart) {
     matches.push(m);
   };
 
-  const embedRe = frontmatterEmbedPattern();
+  const embedRe = frontmatterEmbedPattern({ includeLocal });
   let m;
   while ((m = embedRe.exec(fmPart)) !== null) {
     const groups = m.groups || {};
     const raw = m[0];
     const link = groups.link || "";
+    const protocol = classifyProtocol(link);
+    if (includeLocal && protocol !== "http:" && protocol !== "local") {
+      if (raw.length === 0) embedRe.lastIndex++;
+      continue;
+    }
     const linkOffset = raw.indexOf(link);
     const start = m.index;
     const anchor = groups.anchor || "";
@@ -1249,12 +1371,14 @@ function scanFrontmatterMedia(fmPart) {
       anchor: "",
       caption: "",
       attSize: parseAttSize(anchor),
-      protocol: classifyProtocol(link),
+      protocol,
       keypart: groups.keypart || "",
       q1: groups.q1 || "",
       q2: groups.q2 || "",
       raw,
-      isRemote: true,
+      isRemote: includeLocal
+        ? protocol === "http:" || protocol === "data:" || protocol === "file:"
+        : true,
       fmValue: true,
     });
     if (raw.length === 0) embedRe.lastIndex++;
@@ -1317,9 +1441,10 @@ function scanFrontmatterMedia(fmPart) {
   }
 
   // Markdown image syntax used as a frontmatter value: `cover: ![alt](url)`.
-  const inlineMatches = scanBodyMedia(fmPart, { onlyRemote: true }).filter(
-    (entry) => entry.kind === "md-image" || entry.kind === "md-linked-image"
-  );
+  const inlineMatches = scanBodyMedia(
+    fmPart,
+    includeLocal ? {} : { onlyRemote: true }
+  ).filter((entry) => entry.kind === "md-image" || entry.kind === "md-linked-image");
   for (let idx = 0; idx < inlineMatches.length; idx++) {
     const entry = inlineMatches[idx];
     const lineStart = fmPart.lastIndexOf("\n", entry.start - 1) + 1;
@@ -1335,7 +1460,7 @@ function scanFrontmatterMedia(fmPart) {
         q1: "",
         q2: "",
         fmValue: false,
-        isRemote: true,
+        isRemote: entry.isRemote,
       });
     } else {
       add({
@@ -1348,7 +1473,7 @@ function scanFrontmatterMedia(fmPart) {
         q1: "",
         q2: "",
         fmValue: true,
-        isRemote: true,
+        isRemote: entry.isRemote,
       });
     }
   }
@@ -1382,6 +1507,39 @@ function scanCanvasBareUrls(text) {
       protocol: classifyProtocol(link),
       raw: m[0],
       isRemote: true,
+    });
+  }
+  return matches;
+}
+
+function scanCanvasFileRefs(text) {
+  const source = String(text == null ? "" : text);
+  const re = /"file"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  const codeRanges = computeCodeRanges(source);
+  const matches = [];
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    if (skipRangeAt(codeRanges, m.index) !== null) continue;
+    const rawValue = m[1];
+    if (!rawValue) continue;
+    const destStart = m.index + m[0].length - 1 - rawValue.length;
+    const destEnd = destStart + rawValue.length;
+    matches.push({
+      kind: "canvas-file",
+      start: m.index,
+      end: m.index + m[0].length,
+      destStart,
+      destEnd,
+      link: rawValue,
+      innerLink: rawValue,
+      outerLink: rawValue,
+      sourceUrl: rawValue,
+      anchor: "",
+      caption: "",
+      attSize: "",
+      protocol: classifyProtocol(rawValue),
+      raw: m[0],
+      isRemote: false,
     });
   }
   return matches;
@@ -1811,6 +1969,322 @@ async function downloadMedia(ctx, link, source, settings) {
 }
 
 // ---------------------------------------------------------------------------
+// Local attachment collection (copy or move external attachments)
+// ---------------------------------------------------------------------------
+
+async function resolveLocalAttachment(ctx, notePath, link, cache) {
+  const cacheKey =
+    String(notePath == null ? "" : notePath) + "|" + String(link == null ? "" : link);
+  if (cache && typeof cache.has === "function" && cache.has(cacheKey)) {
+    return cache.get(cacheKey);
+  }
+  const finish = (value) => {
+    if (cache && typeof cache.set === "function") cache.set(cacheKey, value);
+    return value;
+  };
+
+  let ref = String(link == null ? "" : link).trim();
+  if (ref.startsWith("<") && ref.endsWith(">")) ref = ref.slice(1, -1).trim();
+  if (!ref) return finish(null);
+  if (/^(?:https?:|data:|file:|mailto:|#)/i.test(ref)) return finish(null);
+  ref = ref.replace(/^app:\/\/local\//i, "").replace(/^app:\/\//i, "");
+  ref = ref.split(/[?#]/)[0];
+  try {
+    ref = decodeURI(ref);
+  } catch (_error) {
+    // keep the raw text when it is not valid percent-encoding
+  }
+  ref = ref.replace(/\\/g, "/").trim();
+  if (!ref) return finish(null);
+
+  const candidates = [];
+  if (ref.startsWith("/")) {
+    candidates.push(cleanRelPath(ref));
+  } else {
+    candidates.push(joinPath(dirname(notePath), ref));
+    candidates.push(cleanRelPath(ref));
+  }
+  const seen = new Set();
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = cleanRelPath(candidates[i]);
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      if (await ctx.vault.exists(candidate)) return finish(candidate);
+    } catch (error) {
+      debugLog("exists check failed while resolving local attachment:", candidate, error);
+    }
+  }
+
+  if (ctx.vault && typeof ctx.vault.resolveLink === "function") {
+    try {
+      const resolved = await ctx.vault.resolveLink(ref, { source: notePath });
+      if (resolved && typeof resolved === "string") {
+        const cleanResolved = cleanRelPath(resolved);
+        if (cleanResolved && (await ctx.vault.exists(cleanResolved))) {
+          return finish(cleanResolved);
+        }
+      }
+    } catch (error) {
+      debugLog("resolveLink failed for local attachment:", ref, error);
+    }
+  }
+
+  let attachments = cache && cache._attachments;
+  if (!attachments) {
+    try {
+      attachments =
+        ctx.vault && typeof ctx.vault.attachments === "function"
+          ? await ctx.vault.attachments()
+          : [];
+      if (!Array.isArray(attachments)) attachments = [];
+    } catch (error) {
+      debugLog("attachments() failed while resolving local attachment:", ref, error);
+      attachments = [];
+    }
+    if (cache) cache._attachments = attachments;
+  }
+  const base = basename(ref);
+  if (base) {
+    let found = null;
+    let count = 0;
+    for (let i = 0; i < attachments.length; i++) {
+      const path = attachments[i] && attachments[i].path;
+      if (!path) continue;
+      if (basename(path) === base) {
+        count++;
+        found = path;
+      }
+    }
+    if (count === 1 && found) return finish(cleanRelPath(found));
+  }
+  return finish(null);
+}
+
+function shouldSkipCollectSource(rc, sourcePath) {
+  const cleanSource = cleanRelPath(sourcePath);
+  if (!cleanSource) return true;
+  if (cleanSource === cleanRelPath(rc.notePath)) return true;
+  if (isHiddenPath(cleanSource)) return true;
+  if (isMarkdownPath(cleanSource)) return true;
+  if (isCanvasPath(cleanSource)) return true;
+  const folder = cleanRelPath(rc.mediaDir || "");
+  if (!folder) return true;
+  if (cleanSource === folder || cleanSource.startsWith(folder + "/")) return true;
+  return false;
+}
+
+function buildLocalPathEdit(match, notePath, settings, targetPath) {
+  if (!match || !targetPath) return null;
+  const pathInfo = getRDir(notePath, settings, targetPath);
+  if (match.kind === "wiki" || match.kind === "wiki-link" || match.kind === "fm-embed") {
+    if (match.targetStart === undefined || match.targetEnd === undefined) return null;
+    return { from: match.targetStart, to: match.targetEnd, insert: pathInfo.pathWiki };
+  }
+  if (
+    match.kind === "md-image" ||
+    match.kind === "md-linked-image" ||
+    match.kind === "md-link" ||
+    match.kind === "fm-md-image"
+  ) {
+    if (match.destStart === undefined || match.destEnd === undefined) return null;
+    const rawPath = pathInfo.pathMdAngle;
+    const insert = /[\s()]/.test(rawPath) ? `<${rawPath}>` : rawPath;
+    return { from: match.destStart, to: match.destEnd, insert };
+  }
+  if (match.kind === "html-img") {
+    if (match.destStart === undefined || match.destEnd === undefined) return null;
+    return { from: match.destStart, to: match.destEnd, insert: pathInfo.pathMd };
+  }
+  if (match.kind === "canvas-file") {
+    if (match.destStart === undefined || match.destEnd === undefined) return null;
+    return { from: match.destStart, to: match.destEnd, insert: pathInfo.pathWiki };
+  }
+  return null;
+}
+
+async function collectLocalMatch(rc, notePath, match) {
+  if (rc.collectMode === "off" || !match) return null;
+  const link = match.innerLink || match.link;
+  if (!link) return null;
+  const sourcePath = await resolveLocalAttachment(rc.ctx, notePath, link, rc.resolveCache);
+  if (!sourcePath) return null;
+  const cleanSource = cleanRelPath(sourcePath);
+  if (!cleanSource || shouldSkipCollectSource(rc, cleanSource)) return null;
+
+  let targetPath = null;
+  if (rc.collectCache.has(cleanSource)) {
+    targetPath = rc.collectCache.get(cleanSource);
+  } else {
+    try {
+      const blob = await rc.ctx.vault.readBlob(cleanSource);
+      if (!blob) throw new Error("Attachment not found: " + cleanSource);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const resolved = await resolveUniqueName(
+        rc.ctx,
+        rc.mediaDir,
+        stem(cleanSource),
+        extname(cleanSource),
+        bytes
+      );
+      if (resolved.needWrite) {
+        await writeAttachment(
+          rc.ctx,
+          resolved.fileName,
+          bytes,
+          mimeFromExt(extname(resolved.fileName))
+        );
+      }
+      targetPath = resolved.fileName;
+      rc.result.collected++;
+      rc.result.writtenPaths.add(targetPath);
+      if (rc.collectMode === "move") {
+        rc.moves.push({ from: cleanSource, to: targetPath });
+      }
+    } catch (error) {
+      debugLog("Failed to collect local attachment:", cleanSource, error);
+      targetPath = null;
+    }
+    rc.collectCache.set(cleanSource, targetPath);
+  }
+  if (!targetPath) return null;
+  return buildLocalPathEdit(match, notePath, rc.settings, targetPath);
+}
+
+async function rewriteMovedAttachmentLinks(ctx, settings, moves, currentNotePath) {
+  const blocked = new Set();
+  const moveMap = new Map();
+  for (let i = 0; i < moves.length; i++) {
+    const move = moves[i];
+    if (!move || !move.from || !move.to) continue;
+    moveMap.set(cleanRelPath(move.from), move.to);
+  }
+  if (moveMap.size === 0) return blocked;
+
+  const currentClean = cleanRelPath(currentNotePath);
+  const resolveCache = new Map();
+  const targets = [];
+  const seenPaths = new Set();
+  const addTarget = (path, isCanvas) => {
+    if (!path) return;
+    const cleanPath = cleanRelPath(path);
+    if (!cleanPath || seenPaths.has(cleanPath)) return;
+    if (cleanPath === currentClean) return;
+    if (isHiddenPath(cleanPath)) return;
+    seenPaths.add(cleanPath);
+    targets.push({ path: cleanPath, isCanvas });
+  };
+
+  try {
+    const list = (await ctx.vault.list()) || [];
+    for (let i = 0; i < list.length; i++) {
+      const path = list[i] && list[i].path;
+      if (!path || !isMarkdownPath(path)) continue;
+      addTarget(path, false);
+    }
+  } catch (error) {
+    debugLog("list() failed while rewriting moved attachment links:", error);
+  }
+  if (settings.processCanvas) {
+    try {
+      const attachments = (await ctx.vault.attachments()) || [];
+      for (let i = 0; i < attachments.length; i++) {
+        const path = attachments[i] && attachments[i].path;
+        if (!path || !isCanvasPath(path)) continue;
+        addTarget(path, true);
+      }
+    } catch (error) {
+      debugLog("attachments() failed while rewriting moved attachment links:", error);
+    }
+  }
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const path = target.path;
+    let matchedSources = new Set();
+    try {
+      const content = await ctx.vault.read(path);
+      if (typeof content !== "string") continue;
+      const isCanvas = target.isCanvas;
+      let fmPart = "";
+      let bodyPart = content;
+      if (!isCanvas) {
+        const split = splitFrontmatter(content);
+        fmPart = split[0];
+        bodyPart = split[1];
+      }
+      const fmEdits = [];
+      const bodyEdits = [];
+      const handleMatches = async (matches, edits) => {
+        for (let k = 0; k < matches.length; k++) {
+          const match = matches[k];
+          const link = match.innerLink || match.link;
+          if (!link) continue;
+          const sourcePath = await resolveLocalAttachment(ctx, path, link, resolveCache);
+          if (!sourcePath) continue;
+          const cleanSource = cleanRelPath(sourcePath);
+          if (!cleanSource || !moveMap.has(cleanSource)) continue;
+          const edit = buildLocalPathEdit(match, path, settings, moveMap.get(cleanSource));
+          if (!edit) continue;
+          edits.push(edit);
+          matchedSources.add(cleanSource);
+        }
+      };
+
+      if (!isCanvas && fmPart) {
+        const fmMatches = scanFrontmatterMedia(fmPart, { includeLocal: true }).filter(
+          (m) => !m.isRemote
+        );
+        await handleMatches(fmMatches, fmEdits);
+      }
+      const bodyMatches = scanBodyMedia(bodyPart).filter(
+        (m) => !m.isRemote && m.protocol === "local"
+      );
+      await handleMatches(bodyMatches, bodyEdits);
+      if (isCanvas) {
+        const fileMatches = scanCanvasFileRefs(bodyPart).filter(
+          (m) => m.protocol === "local"
+        );
+        await handleMatches(fileMatches, bodyEdits);
+      }
+
+      if (fmEdits.length === 0 && bodyEdits.length === 0) continue;
+      const stat =
+        typeof ctx.vault.stat === "function" ? await ctx.vault.stat(path) : null;
+      if (stat && stat.readonly) {
+        matchedSources.forEach((source) => blocked.add(source));
+        continue;
+      }
+      const newFm = fmEdits.length > 0 ? applyEdits(fmPart, fmEdits) : fmPart;
+      const newBody = bodyEdits.length > 0 ? applyEdits(bodyPart, bodyEdits) : bodyPart;
+      const updated = newFm + newBody;
+      if (updated !== content) {
+        await ctx.vault.write(path, updated);
+      }
+    } catch (error) {
+      matchedSources.forEach((source) => blocked.add(source));
+      debugLog("Failed to rewrite moved attachment links in", path, error);
+    }
+  }
+  return blocked;
+}
+
+async function finalizeMovedAttachments(ctx, settings, moves, currentNotePath) {
+  const blocked = await rewriteMovedAttachmentLinks(ctx, settings, moves, currentNotePath);
+  for (let i = 0; i < moves.length; i++) {
+    const move = moves[i];
+    const from = move && move.from ? cleanRelPath(move.from) : "";
+    if (!from) continue;
+    if (blocked && blocked.has(from)) continue;
+    try {
+      await ctx.vault.remove(from);
+    } catch (error) {
+      debugLog("Failed to remove moved attachment:", from, error);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Per-note transform planning
 // ---------------------------------------------------------------------------
 
@@ -1818,6 +2292,7 @@ function createResult() {
   return {
     scanned: 0,
     downloaded: 0,
+    collected: 0,
     skipped: 0,
     failed: 0,
     failures: [],
@@ -2035,6 +2510,11 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     }
   }
 
+  const collectMode =
+    opts.collect && !opts.singleTarget && settings.collectExternalAttachments !== "off"
+      ? settings.collectExternalAttachments
+      : "off";
+
   const rc = {
     ctx,
     settings,
@@ -2047,6 +2527,10 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     result,
     fileCache: new Map(),
     failedCache: new Map(),
+    collectMode,
+    collectCache: new Map(),
+    resolveCache: new Map(),
+    moves: [],
   };
 
   if (!isCanvas && !opts.singleTarget) {
@@ -2054,17 +2538,16 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     if (svgResult.changed) bodyPart = svgResult.text;
   }
 
+  const fmEdits = [];
   if (!isCanvas && settings.processFrontmatter && fmPart) {
     const fmMatches = scanFrontmatterMedia(fmPart);
-    const edits = [];
     for (let i = 0; i < fmMatches.length; i++) {
       const match = fmMatches[i];
       if (opts.singleTarget && !matchTargetsUrl(match, opts.singleTarget)) continue;
       result.scanned++;
       const resolved = await resolveRemoteMatch(rc, match);
-      if (resolved && resolved.edit) edits.push(resolved.edit);
+      if (resolved && resolved.edit) fmEdits.push(resolved.edit);
     }
-    if (edits.length > 0) fmPart = applyEdits(fmPart, edits);
   }
 
   const bodyMatches = scanBodyMedia(bodyPart);
@@ -2090,9 +2573,48 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     }
   }
 
+  // Collect local attachments referenced from outside the note's attachment
+  // folder. Runs on the same original text as the remote loops so all edits
+  // can be applied together.
+  if (rc.collectMode !== "off") {
+    if (!isCanvas && settings.processFrontmatter && fmPart) {
+      const localFmMatches = scanFrontmatterMedia(fmPart, { includeLocal: true }).filter(
+        (match) => !match.isRemote
+      );
+      for (let i = 0; i < localFmMatches.length; i++) {
+        const edit = await collectLocalMatch(rc, notePath, localFmMatches[i]);
+        if (edit) fmEdits.push(edit);
+      }
+    }
+    const localBodyMatches = scanBodyMedia(bodyPart).filter(
+      (match) => !match.isRemote && match.protocol === "local"
+    );
+    for (let i = 0; i < localBodyMatches.length; i++) {
+      const edit = await collectLocalMatch(rc, notePath, localBodyMatches[i]);
+      if (edit) bodyEdits.push(edit);
+    }
+    if (isCanvas) {
+      const canvasFileMatches = scanCanvasFileRefs(bodyPart).filter(
+        (match) => match.protocol === "local"
+      );
+      for (let i = 0; i < canvasFileMatches.length; i++) {
+        const edit = await collectLocalMatch(rc, notePath, canvasFileMatches[i]);
+        if (edit) bodyEdits.push(edit);
+      }
+    }
+  }
+
+  if (fmEdits.length > 0) fmPart = applyEdits(fmPart, fmEdits);
   if (bodyEdits.length > 0) bodyPart = applyEdits(bodyPart, bodyEdits);
   const newContent = fmPart + bodyPart;
-  return { changed: newContent !== content, content: newContent };
+  return {
+    changed: newContent !== content,
+    content: newContent,
+    finalize:
+      rc.moves.length > 0
+        ? () => finalizeMovedAttachments(ctx, settings, rc.moves, notePath)
+        : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2220,6 +2742,27 @@ function buildSettingsSchema(t) {
         "下载并本地化 YAML frontmatter 中的图片链接。关闭时 frontmatter 保持不变；其 'source' 键仍用作正文图片的 referer。"
       ),
       value: DEFAULT_SETTINGS.processFrontmatter,
+    },
+    {
+      key: "collectExternalAttachments",
+      type: "select",
+      group: groupProcessing,
+      options: [
+        ["off", t("settings.collectExternalAttachments.off", "Do not collect", "不收集")],
+        ["copy", t("settings.collectExternalAttachments.copy", "Copy", "复制")],
+        ["move", t("settings.collectExternalAttachments.move", "Move", "移动")],
+      ],
+      label: t(
+        "settings.collectExternalAttachments.label",
+        "Collect attachments from other folders",
+        "收集其他文件夹中的附件"
+      ),
+      help: t(
+        "settings.collectExternalAttachments.help",
+        "When localizing a note manually, collect attachments referenced from outside its attachment folder. Copy keeps the original files; move removes the originals and updates links in other notes that reference them.",
+        "手动本地化笔记时，把引用自附件文件夹外部的附件收集到该笔记的附件文件夹。复制会保留原文件；移动会删除原文件，并更新其他笔记中引用这些附件的链接。"
+      ),
+      value: DEFAULT_SETTINGS.collectExternalAttachments,
     },
     {
       key: "convertHtmlToMd",
@@ -2572,6 +3115,7 @@ module.exports = {
           debugLog("stat failed:", notePath, error);
         }
         let wrote = false;
+        let finalize = null;
         await ctx.vault.process(notePath, async (current) => {
           const plan = await planNoteTransform(
             ctx,
@@ -2581,17 +3125,31 @@ module.exports = {
             opts || {},
             result
           );
+          finalize = plan && typeof plan.finalize === "function" ? plan.finalize : null;
           if (!plan.changed) return null;
           wrote = true;
           return plan.content;
         });
         result.changed = wrote;
+        if (finalize) {
+          try {
+            await finalize();
+          } catch (error) {
+            debugLog("Failed to finalize moved attachments for", notePath, error);
+          }
+        }
         return result;
       });
     }
 
     function hadWork(result) {
-      return result.changed || result.downloaded > 0 || result.svgs > 0 || result.htmlConverted;
+      return (
+        result.changed ||
+        result.downloaded > 0 ||
+        result.collected > 0 ||
+        result.svgs > 0 ||
+        result.htmlConverted
+      );
     }
 
     function reportResult(result, notePath, manual) {
@@ -2779,7 +3337,7 @@ module.exports = {
           );
           return;
         }
-        const result = await processNotePath(path, {});
+        const result = await processNotePath(path, { collect: true });
         reportResult(result, path, true);
       } catch (error) {
         reportError(error);
@@ -2830,9 +3388,9 @@ module.exports = {
             const stat =
               typeof ctx.vault.stat === "function" ? await ctx.vault.stat(path) : null;
             if (stat && stat.readonly) continue;
-            const res = await processNotePath(path, {});
+            const res = await processNotePath(path, { collect: true });
             if (hadWork(res)) changedCount++;
-            downloaded += res.downloaded;
+            downloaded += res.downloaded + res.collected;
             failedAttachments += res.failed;
             if (res.failed > 0) failedNotes++;
           } catch (error) {
@@ -3711,7 +4269,7 @@ module.exports = {
             );
             return;
           }
-          const result = await processNotePath(target.path, {});
+          const result = await processNotePath(target.path, { collect: true });
           reportResult(result, target.path, true);
         } catch (error) {
           reportError(error);
