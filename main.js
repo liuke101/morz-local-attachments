@@ -2074,12 +2074,23 @@ function shouldSkipCollectSource(rc, sourcePath) {
   return false;
 }
 
+function linkFragmentSuffix(match) {
+  const raw = String((match && (match.innerLink || match.link)) || "");
+  const idx = raw.indexOf("#");
+  return idx === -1 ? "" : raw.slice(idx);
+}
+
 function buildLocalPathEdit(match, notePath, settings, targetPath) {
   if (!match || !targetPath) return null;
   const pathInfo = getRDir(notePath, settings, targetPath);
+  const suffix = linkFragmentSuffix(match);
   if (match.kind === "wiki" || match.kind === "wiki-link" || match.kind === "fm-embed") {
     if (match.targetStart === undefined || match.targetEnd === undefined) return null;
-    return { from: match.targetStart, to: match.targetEnd, insert: pathInfo.pathWiki };
+    return {
+      from: match.targetStart,
+      to: match.targetEnd,
+      insert: pathInfo.pathWiki + suffix,
+    };
   }
   if (
     match.kind === "md-image" ||
@@ -2088,17 +2099,26 @@ function buildLocalPathEdit(match, notePath, settings, targetPath) {
     match.kind === "fm-md-image"
   ) {
     if (match.destStart === undefined || match.destEnd === undefined) return null;
-    const rawPath = pathInfo.pathMdAngle;
-    const insert = /[\s()]/.test(rawPath) ? `<${rawPath}>` : rawPath;
+    const basePath = pathInfo.pathMdAngle;
+    const rawPath = basePath + suffix;
+    const insert = /[\s()]/.test(basePath) ? `<${rawPath}>` : rawPath;
     return { from: match.destStart, to: match.destEnd, insert };
   }
   if (match.kind === "html-img") {
     if (match.destStart === undefined || match.destEnd === undefined) return null;
-    return { from: match.destStart, to: match.destEnd, insert: pathInfo.pathMd };
+    return {
+      from: match.destStart,
+      to: match.destEnd,
+      insert: pathInfo.pathMd + suffix,
+    };
   }
   if (match.kind === "canvas-file") {
     if (match.destStart === undefined || match.destEnd === undefined) return null;
-    return { from: match.destStart, to: match.destEnd, insert: pathInfo.pathWiki };
+    return {
+      from: match.destStart,
+      to: match.destEnd,
+      insert: pathInfo.pathWiki + suffix,
+    };
   }
   return null;
 }
@@ -2185,17 +2205,15 @@ async function rewriteMovedAttachmentLinks(ctx, settings, moves, currentNotePath
   } catch (error) {
     debugLog("list() failed while rewriting moved attachment links:", error);
   }
-  if (settings.processCanvas) {
-    try {
-      const attachments = (await ctx.vault.attachments()) || [];
-      for (let i = 0; i < attachments.length; i++) {
-        const path = attachments[i] && attachments[i].path;
-        if (!path || !isCanvasPath(path)) continue;
-        addTarget(path, true);
-      }
-    } catch (error) {
-      debugLog("attachments() failed while rewriting moved attachment links:", error);
+  try {
+    const attachments = (await ctx.vault.attachments()) || [];
+    for (let i = 0; i < attachments.length; i++) {
+      const path = attachments[i] && attachments[i].path;
+      if (!path || !isCanvasPath(path)) continue;
+      addTarget(path, true);
     }
+  } catch (error) {
+    debugLog("attachments() failed while rewriting moved attachment links:", error);
   }
 
   for (let i = 0; i < targets.length; i++) {
@@ -2249,18 +2267,17 @@ async function rewriteMovedAttachmentLinks(ctx, settings, moves, currentNotePath
       }
 
       if (fmEdits.length === 0 && bodyEdits.length === 0) continue;
+      const newFm = fmEdits.length > 0 ? applyEdits(fmPart, fmEdits) : fmPart;
+      const newBody = bodyEdits.length > 0 ? applyEdits(bodyPart, bodyEdits) : bodyPart;
+      const updated = newFm + newBody;
+      if (updated === content) continue;
       const stat =
         typeof ctx.vault.stat === "function" ? await ctx.vault.stat(path) : null;
       if (stat && stat.readonly) {
         matchedSources.forEach((source) => blocked.add(source));
         continue;
       }
-      const newFm = fmEdits.length > 0 ? applyEdits(fmPart, fmEdits) : fmPart;
-      const newBody = bodyEdits.length > 0 ? applyEdits(bodyPart, bodyEdits) : bodyPart;
-      const updated = newFm + newBody;
-      if (updated !== content) {
-        await ctx.vault.write(path, updated);
-      }
+      await ctx.vault.write(path, updated);
     } catch (error) {
       matchedSources.forEach((source) => blocked.add(source));
       debugLog("Failed to rewrite moved attachment links in", path, error);
@@ -2592,6 +2609,22 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     for (let i = 0; i < localBodyMatches.length; i++) {
       const edit = await collectLocalMatch(rc, notePath, localBodyMatches[i]);
       if (edit) bodyEdits.push(edit);
+    }
+    if (!isCanvas && !settings.processFrontmatter && rc.collectMode === "move" && fmPart) {
+      const localFmMatches = scanFrontmatterMedia(fmPart, { includeLocal: true }).filter(
+        (match) => !match.isRemote
+      );
+      for (let i = 0; i < localFmMatches.length; i++) {
+        const match = localFmMatches[i];
+        const link = match.innerLink || match.link;
+        if (!link) continue;
+        const sourcePath = await resolveLocalAttachment(ctx, notePath, link, rc.resolveCache);
+        if (!sourcePath) continue;
+        const targetPath = rc.collectCache.get(cleanRelPath(sourcePath));
+        if (!targetPath) continue;
+        const edit = buildLocalPathEdit(match, notePath, settings, targetPath);
+        if (edit) fmEdits.push(edit);
+      }
     }
     if (isCanvas) {
       const canvasFileMatches = scanCanvasFileRefs(bodyPart).filter(
