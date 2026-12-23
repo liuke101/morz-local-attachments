@@ -172,13 +172,6 @@ function CtagsBrcks(str) {
   return trimAny(str, [")", "(", "]", "[", " "]);
 }
 
-function cFileName(name, sep = " ") {
-  return String(name == null ? "" : name).replace(
-    /(\)|\(|"|'|#|\]|\[|:|\>|\<|\*|\||\/|\\)/g,
-    sep
-  );
-}
-
 function normalizePath(p) {
   return String(p == null ? "" : p).replace(/\\/g, "/");
 }
@@ -241,13 +234,6 @@ function relativePath(fromDir, targetPath) {
   const up = [];
   for (let i = common; i < fromParts.length; i++) up.push("..");
   return up.concat(targetParts.slice(common)).join("/");
-}
-
-function encObsURI(value) {
-  return String(value == null ? "" : value).replace(
-    /[\\\x00\x08\x0B\x0C\x0E-\x1F ]/g,
-    (ch) => encodeURIComponent(ch)
-  );
 }
 
 function trimTags(link) {
@@ -3948,153 +3934,6 @@ module.exports = {
       }
     }
 
-    async function convertSelectionToURI() {
-      try {
-        if (isActiveReadOnly()) {
-          notice(
-            t(
-              "notice.readOnly",
-              "This document is read-only and cannot be changed.",
-              "本文档为只读，无法修改。"
-            ),
-            { kind: "error" }
-          );
-          return;
-        }
-        const selection = ctx.active.selection();
-        if (!selection || selection.empty || !selection.text) {
-          notice(
-            t("notice.selectText", "Select some text first.", "请先选择文本。"),
-            { kind: "info" }
-          );
-          return;
-        }
-        ctx.active.replaceSelection(encObsURI(selection.text));
-      } catch (error) {
-        reportError(error);
-      }
-    }
-
-    async function convertSelectionToMD() {
-      try {
-        if (isActiveReadOnly()) {
-          notice(
-            t(
-              "notice.readOnly",
-              "This document is read-only and cannot be changed.",
-              "本文档为只读，无法修改。"
-            ),
-            { kind: "error" }
-          );
-          return;
-        }
-        const selection = ctx.active.selection();
-        if (!selection || selection.empty || !selection.text) {
-          notice(
-            t("notice.selectText", "Select some text first.", "请先选择文本。"),
-            { kind: "info" }
-          );
-          return;
-        }
-        if (!ctx.markdown || typeof ctx.markdown.toMarkdown !== "function") {
-          notice(
-            t(
-              "notice.htmlToMdUnavailable",
-              "HTML to Markdown conversion is not available in this host version.",
-              "当前宿主版本不支持 HTML 转 Markdown。"
-            ),
-            { kind: "error" }
-          );
-          return;
-        }
-        const markdown = ctx.markdown.toMarkdown(selection.text, { article: false });
-        ctx.active.replaceSelection(markdown);
-      } catch (error) {
-        reportError(error);
-      }
-    }
-
-    async function setTitleAsName() {
-      try {
-        const path = getActivePath();
-        if (!path) {
-          notice(
-            t("notice.openNoteFirst", "Open a saved note first.", "请先打开一条已保存的笔记。"),
-            { kind: "error" }
-          );
-          return;
-        }
-        if (isActiveReadOnly()) {
-          notice(
-            t(
-              "notice.readOnly",
-              "This document is read-only and cannot be changed.",
-              "本文档为只读，无法修改。"
-            ),
-            { kind: "error" }
-          );
-          return;
-        }
-        const text = ctx.active.text();
-        const match = text.match(/^#{1,6}[ \t]+(.+?)[ \t]*\r?$/m);
-        if (!match) {
-          notice(
-            t("notice.noHeading", "No heading found in this note.", "本文档中没有标题。"),
-            { kind: "warning" }
-          );
-          return;
-        }
-        let newName = trimAny(match[1], ["#", " "]);
-        newName = cFileName(newName)
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 200)
-          .replace(/[.\s]+$/, "")
-          .trim();
-        if (!newName) {
-          notice(
-            t("notice.emptyHeading", "The first heading is empty.", "第一个标题为空。"),
-            { kind: "warning" }
-          );
-          return;
-        }
-        const folder = dirname(path);
-        const desired = joinPath(folder, newName + ".md");
-        if (desired === path) {
-          notice(
-            t(
-              "notice.alreadyNamed",
-              "The note already uses this heading as its name.",
-              "笔记名称已与此标题一致。"
-            ),
-            { kind: "info" }
-          );
-          return;
-        }
-        let target = desired;
-        if (await ctx.vault.exists(target)) {
-          if (typeof ctx.vault.uniquePath === "function") {
-            target = await ctx.vault.uniquePath(folder, newName + ".md");
-          } else {
-            let index = 1;
-            while (await ctx.vault.exists(target)) {
-              target = joinPath(folder, `${newName} (${index}).md`);
-              index++;
-            }
-          }
-        }
-        await ctx.vault.rename(path, target);
-        notice(
-          tf("notice.renamed", "The note was renamed to {p}", "笔记已重命名为 {p}", {
-            p: target,
-          }),
-          { kind: "success" }
-        );
-      } catch (error) {
-        reportError(error);
-      }
-    }
-
     // -----------------------------------------------------------------------
     // Settings and UI registrations
     // -----------------------------------------------------------------------
@@ -4169,32 +4008,6 @@ module.exports = {
         "移除指定文件夹中的孤立附件…"
       ),
       run: removeOrphansInFolder,
-    });
-
-    ctx.ui.command({
-      id: "convert-selection-to-uri",
-      name: t("command.convertSelectionUri", "Convert selection to URI", "将选区转换为 URI"),
-      run: convertSelectionToURI,
-    });
-
-    ctx.ui.command({
-      id: "convert-selection-to-md",
-      name: t(
-        "command.convertSelectionMd",
-        "Convert selection from HTML to Markdown",
-        "将选区从 HTML 转换为 Markdown"
-      ),
-      run: convertSelectionToMD,
-    });
-
-    ctx.ui.command({
-      id: "set-title-as-name",
-      name: t(
-        "command.setTitleAsName",
-        "Set the first heading as the note name",
-        "将第一个标题设为笔记名称"
-      ),
-      run: setTitleAsName,
     });
 
     ctx.ui.ribbon({

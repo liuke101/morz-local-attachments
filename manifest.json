@@ -18,7 +18,6 @@
     "vault:read",
     "vault:write",
     "workspace",
-    "editor:insert",
     "settings",
     "http"
   ],

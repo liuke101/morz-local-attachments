@@ -50,9 +50,6 @@ All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and 
 | Remove orphaned attachments in this note's folder | Remove files in the folder resolved from Morz's Images and attachments settings. A file is an orphan when no note or canvas references it. |
 | Remove orphaned attachments in all notes' folders | Resolve the attachment folder of every note from Morz's Images and attachments settings. Remove files that no note or canvas references after confirmation. |
 | Remove orphaned attachments in a folder... | Ask for a workspace folder, scan all notes and canvases, then confirm removal of unreferenced files. The input defaults to the active note's folder. |
-| Convert selection to URI | Replace the selection with `encObsURI`-encoded text. |
-| Convert selection from HTML to Markdown | Convert the selection with `ctx.markdown.toMarkdown` and replace it. |
-| Set the first heading as the note name | Rename the active note to its first Markdown heading. |
 
 The status bar ribbon button runs **Localize attachments for the current note**.
 
@@ -158,7 +155,7 @@ The official Morz plugin validator:
 node scripts/validate-plugin.mjs .
 ```
 
-The plugin was also exercised in the browser at https://app.morz.app: installation from a local folder, manifest and schema localization, command palette entries, status bar ribbon, editor context menu contribution, manual and automatic processing, remote image and SVG downloads, data URLs, inline SVG extraction, HTML `<img>` rewriting, frontmatter rewrites, failure reporting, orphan cleanup with confirmation, and selection conversion commands. Host folder and naming resolution is covered by the behavior tests above.
+The plugin was also exercised in the browser at https://app.morz.app: installation from a local folder, manifest and schema localization, command palette entries, status bar ribbon, editor context menu contribution, manual and automatic processing, remote image and SVG downloads, data URLs, inline SVG extraction, HTML `<img>` rewriting, frontmatter rewrites, failure reporting, orphan cleanup with confirmation. Host folder and naming resolution is covered by the behavior tests above.
 
 ## Credits and license
 

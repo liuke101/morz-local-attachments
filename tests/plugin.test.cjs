@@ -706,9 +706,6 @@ describe("plugin surface", () => {
         "remove-orphans-note-folder",
         "remove-orphans-all-note-folders",
         "remove-orphans-folder",
-        "convert-selection-to-uri",
-        "convert-selection-to-md",
-        "set-title-as-name",
       ]);
       assert.ok(env.ribbons.length === 1);
       assert.ok(env.menus.length === 1);
@@ -1672,7 +1669,7 @@ describe("Morz Images and attachments settings", () => {
   });
 });
 
-describe("context menu, cursor and selection commands", () => {
+describe("context menu and cursor commands", () => {
   test("editor menu enabled resolves link at position and downloads only that link", async () => {
     const note = "first ![a](https://cdn.example.com/a.png)\nsecond ![b](https://cdn.example.com/b.png)\n";
     await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
@@ -1709,57 +1706,6 @@ describe("context menu, cursor and selection commands", () => {
         env.setActive("note.md", 0);
         await env.runCommand("localize-at-cursor");
         assert.ok(env.notices.some((n) => /No remote media link/.test(n.message)));
-      }
-    );
-  });
-
-  test("convert selection to URI and HTML to Markdown", async () => {
-    await withEnv(
-      {
-        activePath: "note.md",
-        files: { "note.md": "hello world" },
-      },
-      async (env) => {
-        env.activeState.selection = { from: 0, to: 5, text: "hello", empty: false };
-        await env.runCommand("convert-selection-to-uri");
-        assert.equal(env.read("note.md"), "hello world");
-
-        env.setFile("note.md", "a <b>bold</b>");
-        env.activeState.selection = { from: 2, to: 15, text: "<b>bold</b>", empty: false };
-        await env.runCommand("convert-selection-to-md");
-        assert.equal(env.read("note.md"), "a **bold**");
-      }
-    );
-  });
-
-  test("convert selection to URI encodes spaces", async () => {
-    await withEnv(
-      { activePath: "note.md", files: { "note.md": "a b" } },
-      async (env) => {
-        env.activeState.selection = { from: 0, to: 3, text: "a b", empty: false };
-        env.ctx.active.replaceSelection = (text) => {
-          env.write("note.md", "[" + text + "]");
-        };
-        await env.runCommand("convert-selection-to-uri");
-        assert.equal(env.read("note.md"), "[a%20b]");
-      }
-    );
-  });
-
-  test("set first heading as note name renames with uniquePath", async () => {
-    await withEnv(
-      {
-        activePath: "notes/old.md",
-        files: {
-          "notes/old.md": "# My: New/Name\nbody",
-          "notes/My New Name.md": "taken",
-        },
-      },
-      async (env) => {
-        await env.runCommand("set-title-as-name");
-        assert.ok(env.exists("notes/My New Name 2.md"), Array.from(env.files.keys()).join(","));
-        assert.ok(!env.exists("notes/old.md"));
-        assert.match(env.notices.at(-1).message, /My New Name 2\.md/);
       }
     );
   });
