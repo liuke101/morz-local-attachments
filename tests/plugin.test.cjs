@@ -995,6 +995,75 @@ describe("localize current note", () => {
       }
     );
   });
+
+  test("falls back to the CORS proxy when a direct fetch throws a TypeError", async () => {
+    const remoteUrl = "https://catlikecoding.com/godot/introduction/1-making-a-clock/banner.webp";
+    const proxied = webp("proxied");
+    const expectedProxyUrl = "https://images.weserv.nl/?url=" + encodeURIComponent(remoteUrl);
+    const note = `![](${remoteUrl})`;
+    await withEnv(
+      {
+        activePath: "notes/note.md",
+        files: { "notes/note.md": note },
+        settings: { showNotifications: true },
+      },
+      async (env) => {
+        env.httpHandlers.set(remoteUrl, () => {
+          throw new TypeError("Failed to fetch");
+        });
+        env.httpHandlers.set(expectedProxyUrl, proxied);
+        await env.runCommand("localize-current");
+
+        const updated = env.read("notes/note.md");
+        assert.ok(!updated.includes(remoteUrl), updated);
+        assert.match(updated, /!\[\[notes\/assets\/banner\.webp(?:\|[^\]]*)?\]\]/);
+
+        const attachment = env.files.get("notes/assets/banner.webp");
+        assert.ok(attachment, "expected notes/assets/banner.webp, got: " + Array.from(env.files.keys()).join(", "));
+        assert.deepEqual(Array.from(attachment.bytes), Array.from(proxied));
+
+        const directIndex = env.requests.findIndex((r) => r.url === remoteUrl);
+        const proxyIndex = env.requests.findIndex((r) => r.url === expectedProxyUrl);
+        assert.ok(directIndex !== -1, "direct request should be attempted first");
+        assert.ok(proxyIndex > directIndex, "proxy request should follow the failed direct attempt");
+        const proxyRequest = env.requests[proxyIndex];
+        assert.equal(proxyRequest.url, expectedProxyUrl);
+        assert.equal(proxyRequest.init.method, "GET");
+        assert.equal(proxyRequest.init.responseType, "bytes");
+        assert.equal(env.requests.filter((r) => r.url === expectedProxyUrl).length, 1);
+        assert.ok(env.notices.some((n) => /processed/i.test(n.message)));
+      }
+    );
+  });
+
+  test("does not use the CORS proxy when the corsProxy setting is empty", async () => {
+    const remoteUrl = "https://catlikecoding.com/godot/introduction/1-making-a-clock/banner.webp";
+    const note = `![](${remoteUrl})`;
+    await withEnv(
+      {
+        activePath: "notes/note.md",
+        files: { "notes/note.md": note },
+        settings: { corsProxy: "", showNotifications: true },
+      },
+      async (env) => {
+        env.httpHandlers.set(remoteUrl, () => {
+          throw new TypeError("Failed to fetch");
+        });
+        env.httpHandlers.set("https://images.weserv.nl/?url=" + encodeURIComponent(remoteUrl), webp("proxied"));
+        await env.runCommand("localize-current");
+
+        assert.equal(env.read("notes/note.md"), note);
+        assert.ok(env.requests.length > 0, "direct request should still be attempted");
+        assert.ok(
+          env.requests.every((r) => r.url === remoteUrl),
+          "unexpected request URLs: " + env.requests.map((r) => r.url).join(", ")
+        );
+        assert.ok(!Array.from(env.files.keys()).some((p) => p.startsWith("notes/assets/")));
+        const warning = env.notices.find((n) => n.options.kind === "warning");
+        assert.ok(warning, "expected a warning notice: " + JSON.stringify(env.notices));
+      }
+    );
+  });
 });
 
 describe("filters and file preservation", () => {
