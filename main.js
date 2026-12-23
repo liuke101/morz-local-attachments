@@ -47,6 +47,16 @@ const HOST_PREF_DEFAULTS = Object.freeze({
 const HOST_RENAME_VALUES = ["keep", "date", "hash", "template"];
 
 let DEBUG_ENABLED = false;
+const SELF_WRITE_TTL_MS = 5000;
+let SELF_WRITTEN_NOTES = new Map();
+
+function markSelfWrittenNote(path, content) {
+  if (!path) return;
+  SELF_WRITTEN_NOTES.set(cleanRelPath(path), {
+    content: String(content == null ? "" : content),
+    until: Date.now() + SELF_WRITE_TTL_MS,
+  });
+}
 
 function debugLog(...args) {
   if (DEBUG_ENABLED) {
@@ -757,7 +767,7 @@ function buildImageTag(opts) {
   const isFmValue =
     opts.keypart !== undefined && opts.keypart !== null && opts.keypart !== "";
 
-  if (opts.saveSourceUrl === "caption" && opts.sourceUrl) {
+  if (!isFmValue && opts.saveSourceUrl === "caption" && opts.sourceUrl) {
     caption = opts.sourceUrl;
   }
 
@@ -773,14 +783,25 @@ function buildImageTag(opts) {
     }
     const rawPath = opts.pathMdAngle;
     const mdLink = /[\s()]/.test(rawPath) ? `<${rawPath}>` : rawPath;
-    imageTag = `![${opts.anchor}](${mdLink}${caption})`;
+    const sizeSuffix = opts.useCaptions && opts.attSize ? "|" + opts.attSize : "";
+    imageTag = `![${opts.anchor}${sizeSuffix}](${mdLink}${caption})`;
   }
 
   const bareImageTag = imageTag;
 
   if (isFmValue) {
     const quote = opts.q1 || opts.q2 || '"';
-    imageTag = opts.keypart + quote + imageTag + quote;
+    let value = imageTag;
+    if (quote === "'") {
+      value = value.replace(/'/g, "''");
+    } else {
+      value = value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n");
+    }
+    imageTag = opts.keypart + quote + value + quote;
   }
 
   if (!isFmValue && opts.saveSourceUrl && opts.saveSourceUrl !== "none" && opts.sourceUrl) {
@@ -1853,12 +1874,8 @@ async function downloadMedia(ctx, link, source, settings) {
 
   let lastError = "";
   let networkError = false;
-  const seen = new Set();
   for (let i = 0; i < configs.length; i++) {
     const config = configs[i];
-    const key = config.headers ? JSON.stringify(config.headers) : "plain";
-    if (seen.has(key)) continue;
-    seen.add(key);
     try {
       const init = { method: "GET", responseType: "bytes" };
       if (config.headers) init.headers = config.headers;
@@ -2237,6 +2254,7 @@ async function rewriteMovedAttachmentLinks(ctx, settings, moves, currentNotePath
         matchedSources.forEach((source) => blocked.add(source));
         continue;
       }
+      if (settings.realTimeUpdate) markSelfWrittenNote(path, updated);
       await ctx.vault.write(path, updated);
     } catch (error) {
       matchedSources.forEach((source) => blocked.add(source));
@@ -2730,6 +2748,41 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.collectExternalAttachments,
     },
     {
+      key: "tryCount",
+      type: "number",
+      min: 1,
+      max: 6,
+      group: groupProcessing,
+      label: t(
+        "settings.tryCount.label",
+        "Download attempts per attachment",
+        "每个附件的下载尝试次数"
+      ),
+      help: t(
+        "settings.tryCount.help",
+        "Try up to this many times when a download fails, rotating between the origin and frontmatter 'source' as referer.",
+        "下载失败时最多尝试这么多次，在来源域与 frontmatter 'source' 之间轮换 referer。"
+      ),
+      value: DEFAULT_SETTINGS.tryCount,
+    },
+    {
+      key: "corsProxy",
+      type: "text",
+      group: groupProcessing,
+      label: t(
+        "settings.corsProxy.label",
+        "Image proxy for blocked downloads",
+        "跨域下载中转"
+      ),
+      help: t(
+        "settings.corsProxy.help",
+        "When the browser blocks a download because the target does not allow cross-origin requests, retry through this URL template. {url} is replaced with the encoded original URL, or appended when missing. The default uses images.weserv.nl and may re-encode images. Leave empty to disable.",
+        "当浏览器因目标站点不允许跨域请求而阻止下载时，通过此 URL 模板重试。{url} 会替换为编码后的原始 URL，模板中没有 {url} 时附加在末尾。默认使用 images.weserv.nl，可能重新编码图片。留空可禁用。"
+      ),
+      placeholder: DEFAULT_SETTINGS.corsProxy,
+      value: DEFAULT_SETTINGS.corsProxy,
+    },
+    {
       key: "useCaptions",
       type: "boolean",
       group: groupLinks,
@@ -2855,41 +2908,6 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.downUnknown,
     },
     {
-      key: "tryCount",
-      type: "number",
-      min: 1,
-      max: 6,
-      group: groupProcessing,
-      label: t(
-        "settings.tryCount.label",
-        "Download attempts per attachment",
-        "每个附件的下载尝试次数"
-      ),
-      help: t(
-        "settings.tryCount.help",
-        "Try up to this many times when a download fails, rotating between the origin and frontmatter 'source' as referer.",
-        "下载失败时最多尝试这么多次，在来源域与 frontmatter 'source' 之间轮换 referer。"
-      ),
-      value: DEFAULT_SETTINGS.tryCount,
-    },
-    {
-      key: "corsProxy",
-      type: "text",
-      group: groupProcessing,
-      label: t(
-        "settings.corsProxy.label",
-        "Image proxy for blocked downloads",
-        "跨域下载中转"
-      ),
-      help: t(
-        "settings.corsProxy.help",
-        "When the browser blocks a download because the target does not allow cross-origin requests, retry through this URL template. {url} is replaced with the encoded original URL, or appended when missing. The default uses images.weserv.nl and may re-encode images. Leave empty to disable.",
-        "当浏览器因目标站点不允许跨域请求而阻止下载时，通过此 URL 模板重试。{url} 会替换为编码后的原始 URL，模板中没有 {url} 时附加在末尾。默认使用 images.weserv.nl，可能重新编码图片。留空可禁用。"
-      ),
-      placeholder: DEFAULT_SETTINGS.corsProxy,
-      value: DEFAULT_SETTINGS.corsProxy,
-    },
-    {
       key: "filesizeLimit",
       type: "number",
       min: 0,
@@ -2953,6 +2971,8 @@ module.exports = {
     };
 
     cleanupFns = [];
+    SELF_WRITTEN_NOTES = new Map();
+    const activatedAt = Date.now();
     let alive = true;
     let settings = normalizeSettings(null);
     let autoDebounce = null;
@@ -2960,6 +2980,7 @@ module.exports = {
     let queue = Promise.resolve();
 
     function notice(message, options) {
+      if (!settings.showNotifications) return;
       try {
         ctx.ui.notice(message, options || {});
       } catch (error) {
@@ -3064,6 +3085,7 @@ module.exports = {
           );
           finalize = plan && typeof plan.finalize === "function" ? plan.finalize : null;
           if (!plan.changed) return null;
+          if (settings.realTimeUpdate) markSelfWrittenNote(notePath, plan.content);
           wrote = true;
           return plan.content;
         });
@@ -3806,7 +3828,10 @@ module.exports = {
       ctx.settings.onChange(async () => {
         const previousInterval = settings.realTimeUpdateInterval;
         await loadSettings();
-        if (!settings.realTimeUpdate) autoPending.clear();
+        if (!settings.realTimeUpdate) {
+          autoPending.clear();
+          SELF_WRITTEN_NOTES.clear();
+        }
         if (previousInterval !== settings.realTimeUpdateInterval) setupAutoDebounce();
       });
     }
@@ -3988,21 +4013,55 @@ module.exports = {
     // Vault events and automatic processing
     // -----------------------------------------------------------------------
 
+    function canAutoProcess(path) {
+      if (!alive || !settings.realTimeUpdate) return false;
+      if (!path || isHiddenPath(path)) return false;
+      if (!isIncludedFile(path, settings)) return false;
+      if (isExcludedFolderPath(path, settings)) return false;
+      if (!isMarkdownPath(path) && !(settings.processCanvas && isCanvasPath(path))) return false;
+      return true;
+    }
+
     ctx.vault.on("modify", (path) => {
-      if (!alive || !settings.realTimeUpdate) return;
-      if (!path || isHiddenPath(path)) return;
-      if (!isIncludedFile(path, settings)) return;
-      if (isExcludedFolderPath(path, settings)) return;
+      if (!canAutoProcess(path)) return;
+      const cleanPath = cleanRelPath(path);
+      const pending = SELF_WRITTEN_NOTES.get(cleanPath);
+      if (pending && Date.now() <= pending.until) {
+        void (async () => {
+          let matches = false;
+          try {
+            const current = await ctx.vault.read(path);
+            matches = typeof current === "string" && current === pending.content;
+          } catch (_error) {
+            matches = false;
+          }
+          if (matches) return;
+          SELF_WRITTEN_NOTES.delete(cleanPath);
+          if (canAutoProcess(path)) scheduleAuto(path);
+        })();
+        return;
+      }
+      if (pending) SELF_WRITTEN_NOTES.delete(cleanPath);
       scheduleAuto(path);
     });
 
     ctx.vault.on("create", (path) => {
-      if (!path || isHiddenPath(path)) return;
-      if (!alive || !settings.realTimeUpdate) return;
-      if (!isIncludedFile(path, settings)) return;
-      if (isExcludedFolderPath(path, settings)) return;
-      if (!isMarkdownPath(path) && !(settings.processCanvas && isCanvasPath(path))) return;
-      scheduleAuto(path);
+      if (!canAutoProcess(path)) return;
+      void (async () => {
+        let mtime = 0;
+        try {
+          const stat = typeof ctx.vault.stat === "function" ? await ctx.vault.stat(path) : null;
+          if (stat && typeof stat.mtime === "number") mtime = stat.mtime;
+        } catch (error) {
+          debugLog("stat failed while checking created note:", path, error);
+        }
+        if (!canAutoProcess(path)) return;
+        if (mtime > 0 && mtime < activatedAt) {
+          debugLog("Ignoring initial-scan create event for existing note:", path);
+          return;
+        }
+        scheduleAuto(path);
+      })();
     });
 
     if (ctx.active && typeof ctx.active.onChange === "function") {
@@ -4032,6 +4091,7 @@ module.exports = {
     cleanupFns.push(() => {
       alive = false;
       autoPending.clear();
+      SELF_WRITTEN_NOTES.clear();
       if (autoDebounce && typeof autoDebounce.cancel === "function") {
         try {
           autoDebounce.cancel();

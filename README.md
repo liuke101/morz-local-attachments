@@ -32,7 +32,7 @@ Requires Morz core `0.3.21+`.
 - Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
 - Optionally collects attachments referenced from outside a note's attachment folder into that folder during manual and automatic localization. **Copy** (default) keeps the originals; **Move** removes them and updates links in other notes that reference them.
-- Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries. Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
+- Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries (works through the desktop host proxy; browser `fetch` strips forbidden `Referer` headers). Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
 - Removes orphaned attachments in the current note's folder, in every note's folder, or in a chosen workspace folder after confirmation. Note folders follow Morz's Images and attachments settings. A file is orphaned when no note or canvas references it. Files move to the trash by default.
 - File tree menu: **Localize attachments for this note**.
 - Editor context menu under **Plugins**: **Download this media file**, which downloads only the remote media link at the clicked position and never collects other attachments.
@@ -134,7 +134,7 @@ The Morz native SDK does not provide Node/Electron, arbitrary disk access, or Ob
 - Obsidian's "Disable additional commands", "Process all new attachments" (moving files out of Obsidian's default attachment folder), and "Do not create Obsidian folder" options are omitted.
 - PNG compression and local PNG renaming are removed. Direct downloads are saved byte for byte; proxied images may be re-encoded by the proxy. Morz's own image optimization applies to images inserted in the editor.
 - Attachment folder sync on note rename is handled by Morz. The plugin does not track note rename or delete events for folders.
-- Web/PWA downloads go through browser `fetch` and therefore require CORS on the target server. When a fetch fails with a network/CORS error and **Image proxy for blocked downloads** is non-empty, the plugin retries once through that URL template. Normal HTTP errors such as 403 do not use the proxy. Leave the setting empty to disable the fallback. The desktop host proxy is not subject to CORS. The manifest declares `http://*` and `https://*` in `network`.
+- Web/PWA downloads go through browser `fetch` and therefore require CORS on the target server. When a fetch fails with a network/CORS error and **Image proxy for blocked downloads** is non-empty, the plugin retries once through that URL template. Normal HTTP errors such as 403 do not use the proxy. Leave the setting empty to disable the fallback. The desktop host proxy is not subject to CORS. Browser `fetch` also ignores forbidden headers such as `Referer` and `User-Agent`, so the frontmatter `source` referer fallback has no effect on the web; retries still repeat the request up to the configured count. The manifest declares `http://*` and `https://*` in `network`.
 
 ## Verification
 

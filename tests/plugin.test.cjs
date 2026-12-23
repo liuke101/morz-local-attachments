@@ -640,6 +640,7 @@ function createEnv(options = {}) {
     emitActiveChange,
     waitSettled,
     async flushDebounced() {
+      await waitSettled();
       for (const entry of timersApi._debounced) {
         if (entry.pending && !entry.cancelled) {
           entry.pending = false;
@@ -808,7 +809,7 @@ describe("localize current note", () => {
         assert.ok(files.some((p) => /^notes\/assets\/image-\d{14}\.png$/.test(p)));
         assert.match(updated, /cover: "!\[\]\(assets\/cover\.png\)"/);
         assert.match(updated, /!\[alt text\]\(assets\/pic\.png\)/);
-        assert.match(updated, /!\[\]\(assets\/wiki\.png\)/);
+        assert.match(updated, /!\[\|300\]\(assets\/wiki\.png\)/);
         assert.match(updated, /!\[inline\]\(assets\/image-\d{14}\.png\)/);
         assert.ok(env.requests.some((r) => r.url === "https://cdn.example.com/pic.png"));
         assert.ok(env.requests.every((r) => r.init.method === "GET"));
@@ -996,6 +997,27 @@ describe("localize current note", () => {
         await env.runCommand("localize-current");
         assert.ok(calls >= 2);
         assert.ok(!env.read("note.md").includes("https://blocked.example.com"));
+      }
+    );
+  });
+
+  test("honors repeated attempts when only one referer exists", async () => {
+    const img = png("retry-two");
+    let calls = 0;
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+        settings: { tryCount: 2 },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", () => {
+          calls++;
+          return calls <= 2 ? { status: 500, headers: {}, body: "" } : img;
+        });
+        await env.runCommand("localize-current");
+        assert.equal(calls, 3);
+        assert.ok(!env.read("note.md").includes("https://cdn.example.com"));
       }
     );
   });
@@ -1297,7 +1319,7 @@ describe("SVG, HTML and canvas", () => {
         const updated = env.read("board.canvas");
         const parsed = JSON.parse(updated);
         assert.equal(parsed.nodes[0].url, "assets/pic.png");
-        assert.equal(parsed.nodes[1].text, "![](assets/pic.png)");
+        assert.equal(parsed.nodes[1].text, "![|100](assets/pic.png)");
         assert.ok(!updated.includes("https://cdn.example.com"));
       }
     );
@@ -1991,6 +2013,77 @@ describe("automatic processing and lifecycle events", () => {
       }
     );
   });
+
+  test("ignores initial-scan create events for notes that existed before activation", async () => {
+    const old = Date.now() - 60000;
+    await withEnv(
+      {
+        files: {
+          "old.md": {
+            kind: "text",
+            text: "![a](https://cdn.example.com/a.png)",
+            mtime: old,
+            ctime: old,
+          },
+        },
+        settings: { realTimeUpdate: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.emitVault("create", "old.md");
+        await env.flushDebounced();
+        assert.equal(env.requests.length, 0);
+        assert.ok(env.read("old.md").includes("https://cdn.example.com/a.png"));
+      }
+    );
+  });
+
+  test("does not auto-process notes rewritten by move mode", async () => {
+    const pic = png("move-loop");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/b.md": "![b](../shared/pic.png)",
+          "shared/pic.png": pic,
+        },
+        settings: {
+          realTimeUpdate: true,
+          realTimeUpdateInterval: 1,
+          collectExternalAttachments: "move",
+        },
+      },
+      async (env) => {
+        env.emitVault("modify", "notes/a.md");
+        await env.flushDebounced();
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.equal(env.read("other/b.md"), "![b](../notes/assets/pic.png)");
+        env.emitVault("modify", "other/b.md");
+        await env.flushDebounced();
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.ok(!env.exists("other/assets/pic.png"));
+        assert.equal(env.read("other/b.md"), "![b](../notes/assets/pic.png)");
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("respects showNotifications=false for manual commands", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+        settings: { showNotifications: false },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        assert.ok(!env.read("note.md").includes("https://"));
+        assert.equal(env.notices.length, 0);
+      }
+    );
+  });
 });
 
 describe("file type detection", () => {
@@ -2057,6 +2150,33 @@ describe("edge cases", () => {
         const lines = updated.split("\n");
         assert.ok(lines[1].split('"').length === 3 || lines[1].split('"').length === 1, lines[1]);
         assert.ok(lines[2].split('"').length === 3, lines[2]);
+      }
+    );
+  });
+
+  test("keeps frontmatter values valid YAML when images carry titles", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md": [
+            "---",
+            'cover: ![alt](https://cdn.example.com/a.png "My Title")',
+            "hero: https://cdn.example.com/b.png",
+            "---",
+            "body",
+          ].join("\n"),
+        },
+        settings: { saveSourceUrl: "caption" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /cover: "!\[alt\]\(assets\/a\.png \\"My Title\\"\)"/);
+        assert.ok(updated.includes('hero: "![](assets/b.png)"'), updated);
+        assert.ok(!updated.includes("https://cdn.example.com"));
       }
     );
   });
