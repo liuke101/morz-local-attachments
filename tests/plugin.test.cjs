@@ -1,0 +1,1865 @@
+/* Behavior tests for the native Morz SDK plugin, driven through a fake ctx. */
+const { test, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const plugin = require("../main.js");
+
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPG_SIG = [0xff, 0xd8, 0xff, 0xe0];
+const WEBP_SIG = [0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50];
+
+function bytesOf(...parts) {
+  const len = parts.reduce((sum, p) => sum + (p instanceof Uint8Array ? p.length : p.length), 0);
+  const out = new Uint8Array(len);
+  let offset = 0;
+  for (const part of parts) {
+    const arr = part instanceof Uint8Array ? part : new Uint8Array(part);
+    out.set(arr, offset);
+    offset += arr.length;
+  }
+  return out;
+}
+
+function png(tag = "image") {
+  return bytesOf(PNG_SIG, new TextEncoder().encode(tag + "-png-body"));
+}
+
+function jpg(tag = "image") {
+  return bytesOf(JPG_SIG, new TextEncoder().encode(tag + "-jpg-body"));
+}
+
+function webp(tag = "image") {
+  return bytesOf(WEBP_SIG, new TextEncoder().encode(tag + "-webp-body"));
+}
+
+function svg(tag = "svg") {
+  return new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg"><text>${tag}</text></svg>`);
+}
+
+function dataUrl(bytes, mime) {
+  return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+function normalize(p) {
+  return String(p).replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+function dirname(p) {
+  const n = normalize(p);
+  const i = n.lastIndexOf("/");
+  return i === -1 ? "" : n.slice(0, i);
+}
+
+function basename(p) {
+  const n = normalize(p);
+  const i = n.lastIndexOf("/");
+  return i === -1 ? n : n.slice(i + 1);
+}
+
+function extname(p) {
+  const b = basename(p);
+  const i = b.lastIndexOf(".");
+  return i <= 0 ? "" : b.slice(i);
+}
+
+function createEnv(options = {}) {
+  const files = new Map();
+  const dirs = new Set();
+  const listeners = { create: [], modify: [], delete: [], rename: [] };
+  const trashCalls = [];
+  const removeCalls = [];
+  const renameCalls = [];
+  const requests = [];
+  const notices = [];
+  const confirms = [];
+  const inputs = [];
+  const commands = new Map();
+  const menus = [];
+  const fileTreeMenus = [];
+  const ribbons = [];
+  const compressCalls = [];
+  const i18nIssues = [];
+  let schema = null;
+  let language = options.language || "en";
+  let settingsStore = {
+    realTimeUpdate: false,
+    ...(options.settings || {}),
+  };
+  const settingsChangeCbs = [];
+
+  for (const [path, value] of Object.entries(options.files || {})) {
+    setFile(path, value);
+  }
+
+  function setFile(path, value) {
+    const clean = normalize(path);
+    if (typeof value === "string") {
+      files.set(clean, { kind: "text", text: value, mtime: Date.now(), ctime: Date.now(), readonly: false });
+    } else if (value instanceof Uint8Array) {
+      files.set(clean, { kind: "binary", bytes: value, mtime: Date.now(), ctime: Date.now(), readonly: false });
+    } else if (value && typeof value === "object") {
+      files.set(clean, { mtime: Date.now(), ctime: Date.now(), readonly: false, ...value });
+    }
+  }
+
+  function fileInfo(path, entry) {
+    return {
+      path,
+      name: basename(path),
+      basename: basename(path).replace(/\.[^.]+$/, ""),
+      ext: extname(path).toLowerCase(),
+      size: entry.kind === "binary" ? entry.bytes.length : new TextEncoder().encode(entry.text).length,
+      mtime: entry.mtime,
+      ctime: entry.ctime,
+    };
+  }
+
+  function readText(path) {
+    const key = normalize(path);
+    const entry = files.get(key);
+    if (!entry) throw new Error("File not found: " + key);
+    if (entry.kind !== "text") throw new Error("Not a text file: " + key);
+    return entry.text;
+  }
+
+  function writeText(path, text) {
+    const key = normalize(path);
+    const existing = files.get(key);
+    files.set(key, {
+      kind: "text",
+      text: String(text),
+      mtime: Date.now(),
+      ctime: existing ? existing.ctime : Date.now(),
+      readonly: existing ? existing.readonly : false,
+    });
+  }
+
+  async function waitSettled() {
+    for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  const vault = {
+    async list() {
+      const out = [];
+      for (const [path, entry] of files) {
+        if (entry.kind === "text" && /\.md$/i.test(path)) out.push(fileInfo(path, entry));
+      }
+      return out;
+    },
+    async attachments() {
+      const out = [];
+      for (const [path, entry] of files) {
+        if (/\.md$/i.test(path)) continue;
+        out.push(fileInfo(path, entry));
+      }
+      return out;
+    },
+    async read(path) {
+      return readText(path);
+    },
+    async write(path, text) {
+      writeText(path, text);
+    },
+    async process(path, fn) {
+      const key = normalize(path);
+      const current = readText(key);
+      const next = await fn(current);
+      let finalText = current;
+      if (typeof next === "string") {
+        writeText(key, next);
+        finalText = next;
+      }
+      return finalText;
+    },
+    async mkdir(path) {
+      dirs.add(normalize(path));
+    },
+    async uniquePath(folder, name) {
+      const base = normalize(name);
+      const ext = extname(base);
+      const stem = ext ? base.slice(0, -ext.length) : base;
+      let idx = 2;
+      let candidate = normalize(folder ? folder + "/" + base : base);
+      while (files.has(candidate)) {
+        candidate = normalize(folder ? folder + "/" + `${stem} ${idx}${ext}` : `${stem} ${idx}${ext}`);
+        idx++;
+      }
+      return candidate;
+    },
+    async resolveLink(ref, opts = {}) {
+      let value = String(ref || "").trim();
+      if (!value) return null;
+      try {
+        value = decodeURI(value);
+      } catch (_e) {}
+      value = value.split("#")[0].replace(/\\/g, "/");
+      const sourceDir = opts.source ? dirname(opts.source) : "";
+      const candidates = [normalize(value), normalize(sourceDir ? sourceDir + "/" + value : value)];
+      for (const c of candidates) {
+        if (files.has(c)) return c;
+      }
+      const base = basename(value);
+      let found = null;
+      for (const path of files.keys()) {
+        if (basename(path) === base) {
+          if (found) return null;
+          found = path;
+        }
+      }
+      return found;
+    },
+    async exists(path) {
+      return files.has(normalize(path));
+    },
+    async stat(path) {
+      const key = normalize(path);
+      const entry = files.get(key);
+      if (!entry) return null;
+      const size = entry.kind === "binary" ? entry.bytes.length : new TextEncoder().encode(entry.text).length;
+      return { mtime: entry.mtime, size, readonly: Boolean(entry.readonly), locked: false };
+    },
+    async rename(from, to) {
+      const f = normalize(from);
+      const t = normalize(to);
+      renameCalls.push([f, t]);
+      if (files.has(f)) {
+        files.set(t, files.get(f));
+        files.delete(f);
+        return;
+      }
+      const prefix = f + "/";
+      const moved = [];
+      for (const path of Array.from(files.keys())) {
+        if (path.startsWith(prefix)) moved.push(path);
+      }
+      if (moved.length === 0) throw new Error("Cannot rename missing path: " + f);
+      for (const path of moved) {
+        const target = t + "/" + path.slice(prefix.length);
+        files.set(target, files.get(path));
+        files.delete(path);
+      }
+    },
+    async remove(path) {
+      const key = normalize(path);
+      removeCalls.push(key);
+      if (files.has(key)) {
+        files.delete(key);
+        return;
+      }
+      const prefix = key + "/";
+      for (const path of Array.from(files.keys())) {
+        if (path.startsWith(prefix)) files.delete(path);
+      }
+    },
+    async trash(path) {
+      const key = normalize(path);
+      trashCalls.push(key);
+      if (files.has(key)) {
+        files.delete(key);
+        return;
+      }
+      const prefix = key + "/";
+      for (const path of Array.from(files.keys())) {
+        if (path.startsWith(prefix)) files.delete(path);
+      }
+    },
+    async readBlob(path) {
+      const entry = files.get(normalize(path));
+      if (!entry) return null;
+      if (entry.kind === "binary") return new Blob([entry.bytes], { type: "application/octet-stream" });
+      return new Blob([entry.text], { type: "text/plain" });
+    },
+    async writeBlob(path, blob) {
+      const key = normalize(path);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      files.set(key, {
+        kind: "binary",
+        bytes,
+        mime: blob.type || "",
+        mtime: Date.now(),
+        ctime: Date.now(),
+        readonly: false,
+      });
+      return fileInfo(key, files.get(key));
+    },
+    on(event, cb) {
+      if (!listeners[event]) listeners[event] = [];
+      listeners[event].push(cb);
+      return () => {
+        const idx = listeners[event].indexOf(cb);
+        if (idx !== -1) listeners[event].splice(idx, 1);
+      };
+    },
+    invalidateSnapshot() {},
+  };
+
+  function emitVault(event, path, oldPath = null) {
+    for (const cb of [...(listeners[event] || [])]) cb(path, oldPath);
+  }
+
+  const activeState = {
+    path: options.activePath || null,
+    cursor: 0,
+    selection: { from: 0, to: 0, text: "", empty: true },
+    changeListeners: [],
+  };
+
+  const active = {
+    path: () => activeState.path,
+    text: () => {
+      if (!activeState.path) return "";
+      const entry = files.get(normalize(activeState.path));
+      return entry && entry.kind === "text" ? entry.text : "";
+    },
+    setText(text) {
+      if (activeState.path) writeText(activeState.path, text);
+    },
+    cursor: () => ({ line: 0, ch: activeState.cursor, pos: activeState.cursor }),
+    selection: () => ({ ...activeState.selection }),
+    insert(text) {
+      active.replaceRange(activeState.selection.empty ? activeState.cursor : activeState.selection.from, activeState.selection.empty ? activeState.cursor : activeState.selection.to, text);
+    },
+    replaceSelection(text) {
+      const sel = activeState.selection;
+      const from = sel.empty ? activeState.cursor : sel.from;
+      const to = sel.empty ? activeState.cursor : sel.to;
+      active.replaceRange(from, to, text);
+    },
+    replaceRange(from, to, insert) {
+      if (!activeState.path) throw new Error("No active document");
+      const current = active.text();
+      const updated = current.slice(0, from) + insert + current.slice(to);
+      writeText(activeState.path, updated);
+      activeState.cursor = from + insert.length;
+      activeState.selection = { from: activeState.cursor, to: activeState.cursor, text: "", empty: true };
+    },
+    headings: () => [],
+    scrollTo() {},
+    jumpTo() {},
+    scrollPos: () => 0,
+    scrollProgress: () => 0,
+    onScroll: () => () => {},
+    onChange(cb) {
+      activeState.changeListeners.push(cb);
+      return () => {
+        const idx = activeState.changeListeners.indexOf(cb);
+        if (idx !== -1) activeState.changeListeners.splice(idx, 1);
+      };
+    },
+    version: () => 0,
+    applyChanges(changes) {
+      if (!activeState.path) return;
+      let text = active.text();
+      const sorted = [...changes].sort((a, b) => a.from - b.from);
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        const c = sorted[i];
+        text = text.slice(0, c.from) + c.insert + text.slice(c.to);
+      }
+      writeText(activeState.path, text);
+    },
+    isDirty: () => false,
+    save: async () => ({ ok: true }),
+    onSave: () => () => {},
+    saveAs: async () => ({ ok: true }),
+    isReadOnly: () => {
+      if (!activeState.path) return false;
+      const entry = files.get(normalize(activeState.path));
+      return Boolean(entry && entry.readonly);
+    },
+    onPathChange: () => () => {},
+  };
+
+  function emitActiveChange(changes, source = "user") {
+    const text = active.text();
+    for (const cb of [...activeState.changeListeners]) {
+      cb(text, { changes, version: 1, source, userEvent: "input.paste" });
+    }
+  }
+
+  const httpHandlers = new Map();
+  const http = {
+    async request(url, init = {}) {
+      requests.push({ url, init });
+      const handler = httpHandlers.get(url);
+      if (!handler) return { status: 404, headers: {}, body: "", bytes: new Uint8Array(0) };
+      const result = typeof handler === "function" ? await handler(init, url) : handler;
+      if (result instanceof Uint8Array) {
+        return { status: 200, headers: {}, body: "", bytes: result };
+      }
+      return {
+        status: result.status === undefined ? 200 : result.status,
+        headers: result.headers || {},
+        body: result.body || "",
+        bytes: result.bytes,
+      };
+    },
+    async json(url, init) {
+      const res = await http.request(url, init);
+      return JSON.parse(res.body);
+    },
+  };
+
+  const timersApi = {
+    _debounced: [],
+    _timeouts: [],
+    _nextTimeoutId: 1,
+    setInterval() {
+      return 0;
+    },
+    setTimeout(cb, ms) {
+      const id = timersApi._nextTimeoutId++;
+      timersApi._timeouts.push({ id, cb, ms, cleared: false });
+      return id;
+    },
+    clear(id) {
+      for (const entry of timersApi._timeouts) {
+        if (entry.id === id) entry.cleared = true;
+      }
+    },
+    nextTick: async () => {},
+    debounce(cb, wait) {
+      const entry = { cb, wait, pending: false, cancelled: false };
+      timersApi._debounced.push(entry);
+      const fn = () => {
+        entry.pending = true;
+      };
+      fn.cancel = () => {
+        entry.pending = false;
+        entry.cancelled = true;
+      };
+      return fn;
+    },
+    throttle(cb) {
+      return cb;
+    },
+  };
+
+  const i18n = {
+    language: () => language,
+    t(key, translations) {
+      if (!translations || typeof translations.en !== "string" || typeof translations.zh !== "string") {
+        i18nIssues.push({ key, translations });
+      }
+      return translations[language] || translations.en;
+    },
+  };
+
+  const settings = {
+    async get() {
+      return { ...settingsStore };
+    },
+    async set(patch) {
+      Object.assign(settingsStore, patch);
+      for (const cb of settingsChangeCbs) cb();
+    },
+    onChange(cb) {
+      settingsChangeCbs.push(cb);
+      return () => {
+        const idx = settingsChangeCbs.indexOf(cb);
+        if (idx !== -1) settingsChangeCbs.splice(idx, 1);
+      };
+    },
+    defineSchema(fields) {
+      schema = fields;
+    },
+    openForm() {},
+  };
+
+  const ui = {
+    command(spec) {
+      commands.set(spec.id, spec);
+      return () => commands.delete(spec.id);
+    },
+    ribbon(spec) {
+      ribbons.push(spec);
+      return () => {};
+    },
+    menu(spec) {
+      menus.push(spec);
+      return () => {};
+    },
+    fileTreeMenu(spec) {
+      fileTreeMenus.push(spec);
+      return () => {};
+    },
+    notice(message, options) {
+      notices.push({ message: String(message), options: options || {} });
+    },
+    async confirm(options) {
+      confirms.push(options);
+      return options._result !== undefined ? options._result : true;
+    },
+    async input(options) {
+      inputs.push(options);
+      return options._result !== undefined ? options._result : null;
+    },
+    openPanel() {},
+    copy: async () => {},
+  };
+
+  const markdown = {
+    toMarkdown(html) {
+      return String(html)
+        .replace(/<img\b[^>]*src=["']?([^"'\s>]+)["']?[^>]*>/gi, (m, src) => {
+          const alt = /alt=["']([^"']*)["']/i.exec(m);
+          return `![${alt ? alt[1] : ""}](${src})`;
+        })
+        .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi, "[$2]($1)")
+        .replace(/<(b|strong)>([^<]*)<\/(b|strong)>/gi, "**$2**")
+        .replace(/<\/?(p|div)[^>]*>/gi, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<[^>]+>/g, "")
+        .trim();
+    },
+    toMarkdownAsync: async (html) => ({ markdown: markdown.toMarkdown(html), images: [], kind: "article" }),
+  };
+
+  const images = {
+    async compress(blob, opts) {
+      compressCalls.push({ type: blob.type, opts });
+      if (opts && opts.type === "image/jpeg") {
+        return new Blob([jpg("compressed")], { type: "image/jpeg" });
+      }
+      if (opts && opts.type === "image/webp") {
+        return new Blob([webp("compressed")], { type: "image/webp" });
+      }
+      return blob;
+    },
+  };
+
+  const ctx = {
+    manifest: { id: "local-images-plus", version: "1.0.0" },
+    i18n,
+    vault,
+    active,
+    settings,
+    http,
+    ui,
+    timers: timersApi,
+    markdown,
+    images,
+    events: { on: () => () => {}, once: () => () => {}, off() {}, trigger() {} },
+    lifecycle: { add: () => () => {}, onUnload: () => () => {}, signal: undefined },
+    theme: { variable: () => "", isDark: () => false, onChange: () => () => {} },
+    meta: {},
+    search: {},
+    services: { get: () => undefined, list: () => [], onChange: () => () => {} },
+    daily: {},
+    workspace: {},
+    tabs: {},
+    views: {},
+    openFile() {},
+    onDispose(fn) {
+      if (typeof fn === "function") cleanup.push(fn);
+    },
+  };
+  const cleanup = [];
+
+  const env = {
+    ctx,
+    files,
+    dirs,
+    trashCalls,
+    removeCalls,
+    renameCalls,
+    requests,
+    notices,
+    confirms,
+    inputs,
+    commands,
+    menus,
+    fileTreeMenus,
+    ribbons,
+    compressCalls,
+    i18nIssues,
+    httpHandlers,
+    timersApi,
+    activeState,
+    vault,
+    active,
+    get schema() {
+      return schema;
+    },
+    get settingsStore() {
+      return settingsStore;
+    },
+    setLanguage(lang) {
+      language = lang;
+    },
+    setFile,
+    read(path) {
+      return readText(path);
+    },
+    write(path, text) {
+      writeText(path, text);
+    },
+    exists(path) {
+      return files.has(normalize(path));
+    },
+    setActive(path, cursor = 0) {
+      activeState.path = path;
+      activeState.cursor = cursor;
+    },
+    emitVault,
+    emitActiveChange,
+    waitSettled,
+    async flushDebounced() {
+      for (const entry of timersApi._debounced) {
+        if (entry.pending && !entry.cancelled) {
+          entry.pending = false;
+          entry.cb();
+        }
+      }
+      await waitSettled();
+    },
+    async flushTimeouts() {
+      const pendingTimeouts = timersApi._timeouts.filter((entry) => !entry.cleared);
+      for (const entry of pendingTimeouts) {
+        entry.cleared = true;
+        entry.cb();
+      }
+      await waitSettled();
+    },
+    async runCommand(id) {
+      const command = commands.get(id);
+      assert.ok(command, "command not registered: " + id);
+      await command.run();
+      await waitSettled();
+    },
+    async runCommandAndGet(id) {
+      return commands.get(id);
+    },
+    async activate() {
+      await plugin.activate(ctx);
+      return env;
+    },
+    deactivate() {
+      plugin.deactivate();
+    },
+  };
+  return env;
+}
+
+async function withEnv(options, fn) {
+  const env = createEnv(options);
+  await env.activate();
+  try {
+    await fn(env);
+    assert.deepEqual(env.i18nIssues, [], "all i18n calls must provide en and zh");
+  } finally {
+    env.deactivate();
+  }
+}
+
+describe("plugin surface", () => {
+  test("registers bilingual commands, ribbon, menus, and schema", async () => {
+    await withEnv({}, async (env) => {
+      const ids = Array.from(env.commands.keys());
+      assert.deepEqual(ids, [
+        "localize-current",
+        "localize-all",
+        "localize-at-cursor",
+        "remove-orphans-note-folder",
+        "remove-orphans-folder",
+        "convert-selection-to-uri",
+        "convert-selection-to-md",
+        "set-title-as-name",
+      ]);
+      assert.ok(env.ribbons.length === 1);
+      assert.ok(env.menus.length === 1);
+      assert.ok(env.fileTreeMenus.length === 1);
+      assert.ok(env.schema.length >= 25);
+      const keys = env.schema.map((f) => f.key);
+      for (const key of [
+        "showNotifications",
+        "realTimeUpdate",
+        "processFrontmatter",
+        "useCaptions",
+        "saveSourceUrl",
+        "saveAttE",
+        "mediaRootDir",
+        "FileNameTemplate",
+        "pathInTags",
+        "PngToJpeg",
+        "PngToJpegLocal",
+        "includeps",
+        "UrlExcludeRegexps",
+        "removeMediaFolder",
+        "debug",
+      ]) {
+        assert.ok(keys.includes(key), "missing schema key " + key);
+      }
+      env.setLanguage("zh");
+      const env2 = createEnv({ language: "zh" });
+      await env2.activate();
+      try {
+        assert.match(env2.commands.get("localize-current").name, /当前笔记/);
+        assert.match(env2.schema[0].label, /显示通知/);
+      } finally {
+        env2.deactivate();
+      }
+    });
+  });
+});
+
+describe("localize current note", () => {
+  test("downloads markdown image, wiki remote, frontmatter embed and data URL", async () => {
+    const remotePng = png("remote");
+    const dataPng = png("inline");
+    const note = [
+      "---",
+      "cover: ![[https://cdn.example.com/cover.png]]",
+      "source: https://referer.example.com/article",
+      "---",
+      "# Title",
+      "",
+      "![alt text](https://cdn.example.com/pic.png)",
+      "![[https://cdn.example.com/wiki.png|300]]",
+      `![inline](${dataUrl(dataPng, "image/png")})`,
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": note },
+        settings: { showNotifications: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/cover.png", remotePng);
+        env.httpHandlers.set("https://cdn.example.com/pic.png", remotePng);
+        env.httpHandlers.set("https://cdn.example.com/wiki.png", png("wiki"));
+        await env.runCommand("localize-current");
+        const updated = env.read("notes/My Note.md");
+        assert.ok(!updated.includes("https://cdn.example.com"), updated);
+        assert.ok(!updated.includes("data:image/png"));
+        const files = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/My Note/"));
+        assert.equal(files.length, 3, "three unique images should be stored: " + files.join(","));
+        assert.ok(files.every((p) => p.endsWith(".png")));
+        assert.match(updated, /cover: "!\[\[_resources\/My Note\/[^"]+\.png\]\]"/);
+        assert.match(updated, /!\[\[_resources\/My Note\/[^|\]]+\.png\|alt text\]\]/);
+        assert.match(updated, /!\[\[_resources\/My Note\/[^|]+\.png\|300\]\]/);
+        assert.match(updated, /!\[\[_resources\/My Note\/[^|\]]+\.png\|inline\]\]/);
+        assert.ok(env.requests.some((r) => r.url === "https://cdn.example.com/pic.png"));
+        assert.ok(env.requests.every((r) => r.init.method === "GET"));
+        assert.ok(env.requests.every((r) => r.init.responseType === "bytes"));
+        assert.ok(env.notices.some((n) => /processed/i.test(n.message)));
+      }
+    );
+  });
+
+  test("deduplicates identical remote content and reuses the existing file", async () => {
+    const img = png("same");
+    const note = "![a](https://a.example.com/one.png)\n![b](https://b.example.com/two.png)\n";
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://a.example.com/one.png", img);
+      env.httpHandlers.set("https://b.example.com/two.png", img);
+      await env.runCommand("localize-current");
+      const files = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+      assert.equal(files.length, 1, "identical content should share one attachment");
+      const updated = env.read("note.md");
+      const links = updated.match(/_resources\/note\/[^|\]]+/g);
+      assert.equal(links.length, 2);
+      assert.equal(links[0], links[1]);
+    });
+  });
+
+  test("handles linked images and preserves outer source URL when configured", async () => {
+    const thumb = jpg("thumb");
+    const note = '[![alt](https://cdn.example.com/thumb.jpg)](https://page.example.com/post)';
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { saveSourceUrl: "link" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/thumb.jpg", thumb);
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /!\[\[_resources\/note\/[^|\]]+\.jpg(?:\|[^\]]*)?\]\]/);
+        assert.match(updated, /\[Source\]\(https:\/\/page\.example\.com\/post\)/);
+        assert.ok(env.requests.every((r) => r.url !== "https://page.example.com/post"));
+      }
+    );
+  });
+
+  test("rewrites markdown link format with angle brackets and saves source caption", async () => {
+    const img = png("x");
+    const note = "![alt](https://cdn.example.com/x.png)";
+    await withEnv(
+      {
+        activePath: "dir/note.md",
+        files: { "dir/note.md": note },
+        settings: {
+          useMarkdownLinkFormat: true,
+          pathInTags: "onlyRelative",
+          saveSourceUrl: "caption",
+          mediaRootDir: "assets",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/x.png", img);
+        await env.runCommand("localize-current");
+        const updated = env.read("dir/note.md");
+        assert.match(updated, /!\[alt\]\(<\.\.\/assets\/[^>]+\.png> "https:\/\/cdn\.example\.com\/x\.png"\)/);
+      }
+    );
+  });
+
+  test("plain frontmatter paths and list URLs", async () => {
+    const img = jpg("cover");
+    const note = [
+      "---",
+      "cover: https://cdn.example.com/cover.jpg",
+      "gallery:",
+      "  - https://cdn.example.com/cover.jpg",
+      "---",
+      "body",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { plainFmPaths: true, saveSourceUrl: "none" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/cover.jpg", img);
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        const matches = updated.match(/"(_resources\/note\/[^"]+\.jpg)"/g);
+        assert.ok(matches && matches.length >= 2, updated);
+        assert.ok(!updated.includes("https://cdn.example.com"));
+        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+        assert.equal(stored.length, 1);
+      }
+    );
+  });
+
+  test("respects processFrontmatter=false while still using source referer", async () => {
+    const img = png("body");
+    const note = [
+      "---",
+      "cover: https://cdn.example.com/cover.png",
+      "source: https://ref.example.com",
+      "---",
+      "![b](https://cdn.example.com/body.png)",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { processFrontmatter: false },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/body.png", img);
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.ok(updated.includes("cover: https://cdn.example.com/cover.png"));
+        assert.ok(!updated.includes("body.png"));
+        const bodyRequest = env.requests.find((r) => r.url.includes("body.png"));
+        assert.ok(bodyRequest);
+        const referer = bodyRequest.init.headers && bodyRequest.init.headers.Referer;
+        assert.equal(referer, "https://cdn.example.com");
+      }
+    );
+  });
+
+  test("retries with frontmatter source referer after initial failures", async () => {
+    const img = png("retry");
+    let calls = 0;
+    const note = [
+      "---",
+      "source: https://good-ref.example.com/page",
+      "---",
+      "![a](https://blocked.example.com/a.png)",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { tryCount: 3 },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://blocked.example.com/a.png", (init) => {
+          calls++;
+          if (init.headers && init.headers.Referer === "https://good-ref.example.com/page") {
+            return img;
+          }
+          return { status: 403, headers: {}, body: "" };
+        });
+        await env.runCommand("localize-current");
+        assert.ok(calls >= 2);
+        assert.ok(!env.read("note.md").includes("https://blocked.example.com"));
+      }
+    );
+  });
+
+  test("leaves notes unchanged when no media links exist", async () => {
+    await withEnv({ activePath: "note.md", files: { "note.md": "# plain\n\n[link](https://example.com)" } }, async (env) => {
+      await env.runCommand("localize-current");
+      assert.equal(env.read("note.md"), "# plain\n\n[link](https://example.com)");
+      assert.ok(env.notices.some((n) => /No remote attachments/.test(n.message)));
+    });
+  });
+
+  test("skips code fences and inline code", async () => {
+    const note = "```md\n![x](https://cdn.example.com/x.png)\n```\n\n`![y](https://cdn.example.com/y.png)`\n";
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/x.png", png("x"));
+      env.httpHandlers.set("https://cdn.example.com/y.png", png("y"));
+      await env.runCommand("localize-current");
+      assert.equal(env.read("note.md"), note);
+      assert.equal(env.requests.length, 0);
+    });
+  });
+
+  test("reports read-only notes without writing", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": { kind: "text", text: "![a](https://x.test/a.png)", readonly: true } },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://x.test/a.png", png("a"));
+        await env.runCommand("localize-current");
+        assert.equal(env.read("note.md"), "![a](https://x.test/a.png)");
+        assert.ok(env.notices.some((n) => n.options.kind === "error"));
+      }
+    );
+  });
+
+  test("drops unsupported file:// links without failing", async () => {
+    await withEnv(
+      { activePath: "note.md", files: { "note.md": "![a](file:///tmp/a.png)" } },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.equal(env.read("note.md"), "![a](file:///tmp/a.png)");
+        assert.equal(env.requests.length, 0);
+        assert.ok(env.notices.some((n) => /skipped/i.test(n.message)));
+      }
+    );
+  });
+});
+
+describe("filters and compression", () => {
+  test("applies URL exclusions, ignored extensions, unknown extensions, and size limit", async () => {
+    const note = [
+      "![excluded](https://ads.example.com/ad.png)",
+      "![ignored](https://cdn.example.com/page.html)",
+      "![unknown](https://cdn.example.com/blob)",
+      "![small](https://cdn.example.com/tiny.png)",
+      "![ok](https://cdn.example.com/ok.png)",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: {
+          UrlExcludeRegexps: "ads\\.example\\.com",
+          ignoredExt: "html",
+          filesizeLimit: 1, // KB: tiny.png is 1 KB? round(15/1024)=0 < 1 so skipped
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://ads.example.com/ad.png", png("ad"));
+        env.httpHandlers.set("https://cdn.example.com/page.html", new TextEncoder().encode("<html></html>"));
+        env.httpHandlers.set("https://cdn.example.com/blob", new TextEncoder().encode("not a known file"));
+        env.httpHandlers.set("https://cdn.example.com/tiny.png", png("tiny"));
+        env.httpHandlers.set("https://cdn.example.com/ok.png", bytesOf(PNG_SIG, new Uint8Array(1200)));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.ok(updated.includes("https://ads.example.com/ad.png"));
+        assert.ok(updated.includes("https://cdn.example.com/page.html"));
+        assert.ok(updated.includes("https://cdn.example.com/blob"));
+        assert.ok(updated.includes("https://cdn.example.com/tiny.png"));
+        assert.ok(!updated.includes("ok.png"));
+        assert.ok(!env.requests.some((r) => r.url.includes("ads.example.com")), "excluded URL must not be fetched");
+      }
+    );
+  });
+
+  test("downloads unknown file types as .unknown when enabled", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![u](https://cdn.example.com/blob)" },
+        settings: { downUnknown: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/blob", new TextEncoder().encode("random bytes"));
+        await env.runCommand("localize-current");
+        assert.match(env.read("note.md"), /\.unknown/);
+        const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".unknown"));
+        assert.ok(stored);
+      }
+    );
+  });
+
+  test("compresses downloaded PNGs with ctx.images.compress and updates extension", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![p](https://cdn.example.com/p.png)" },
+        settings: { PngToJpeg: true, ImgCompressionType: "image/jpeg", JpegQuality: 70 },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("web"));
+        await env.runCommand("localize-current");
+        assert.equal(env.compressCalls.length, 1);
+        assert.equal(env.compressCalls[0].opts.type, "image/jpeg");
+        assert.ok(Math.abs(env.compressCalls[0].opts.quality - 0.7) < 0.001);
+        assert.match(env.read("note.md"), /\.jpeg(?:\|[^\]]*)?\]\]/);
+        const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".jpeg"));
+        assert.ok(stored);
+        assert.deepEqual(Array.from(env.files.get(stored).bytes.slice(0, 3)), [0xff, 0xd8, 0xff]);
+      }
+    );
+  });
+
+  test("compresses and renames local PNG embeds when PngToJpegLocal is enabled", async () => {
+    const localPng = png("local");
+    await withEnv(
+      {
+        activePath: "notes/doc.md",
+        files: {
+          "notes/doc.md": "![[_resources/old image.png|200]]\n![alt](_resources/old2.png)\n",
+          "_resources/old image.png": localPng,
+          "_resources/old2.png": localPng,
+        },
+        settings: {
+          PngToJpegLocal: true,
+          PngToJpeg: true,
+          ImgCompressionType: "image/webp",
+          FileNameTemplate: "${notename}_${md5:8}",
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        const updated = env.read("notes/doc.md");
+        assert.match(updated, /!\[\[_resources\/doc\/doc_[0-9a-f]{8}\.webp\|200\]\]/);
+        assert.match(updated, /!\[alt\]\(_resources\/doc\/doc_[0-9a-f]{8}\.webp\)/);
+        assert.ok(!env.files.has("_resources/old image.png"));
+        assert.ok(!env.files.has("_resources/old2.png"));
+        const stored = Array.from(env.files.keys()).filter((p) => p.endsWith(".webp"));
+        assert.equal(stored.length, 1, "identical local PNGs deduplicate to one file: " + stored.join(","));
+      }
+    );
+  });
+});
+
+describe("SVG, HTML and canvas", () => {
+  test("extracts inline SVG blocks into .svg attachments and embeds them", async () => {
+    const note = 'Before\n<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>\nAfter\n```html\n<svg><rect/></svg>\n```\n';
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      await env.runCommand("localize-current");
+      const updated = env.read("note.md");
+      assert.ok(!updated.includes("<circle"));
+      assert.match(updated, /!\[\[_resources\/note\/[^\]]+\.svg\]\]/);
+      assert.ok(updated.includes("```html\n<svg><rect/></svg>\n```"), "code fence SVG must stay untouched");
+      const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".svg"));
+      assert.ok(stored);
+      assert.ok(new TextDecoder().decode(env.files.get(stored).bytes).includes("<circle"));
+    });
+  });
+
+  test("converts HTML lines to Markdown before localizing when enabled", async () => {
+    const note = '<p>Hello</p>\n<img src="https://cdn.example.com/a.png" alt="A">\n';
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { convertHtmlToMd: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.ok(!updated.includes("<img"));
+        assert.match(updated, /!\[\[_resources\/note\/[^|\]]+\.png\|A\]\]/);
+      }
+    );
+  });
+
+  test("rewrites raw HTML img src even without Markdown conversion", async () => {
+    const note = '<img src="https://cdn.example.com/a.png" alt="A" width="100">';
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+      await env.runCommand("localize-current");
+      const updated = env.read("note.md");
+      assert.match(updated, /<img src="_resources\/note\/[^"]+\.png" alt="A" width="100">/);
+    });
+  });
+
+  test("localizes canvas bare URLs while keeping valid JSON", async () => {
+    const canvas = JSON.stringify({
+      nodes: [
+        { id: "1", type: "image", url: "https://cdn.example.com/pic.png" },
+        { id: "2", type: "text", text: "![[https://cdn.example.com/pic.png|100]]" },
+      ],
+      edges: [],
+    });
+    await withEnv(
+      {
+        files: { "board.canvas": canvas },
+        settings: { includeBackground: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/pic.png", png("board"));
+        await env.runCommand("localize-all");
+        const updated = env.read("board.canvas");
+        const parsed = JSON.parse(updated);
+        assert.match(parsed.nodes[0].url, /^_resources\/board\/.+\.png$/);
+        assert.match(parsed.nodes[1].text, /!\[\[_resources\/board\/.+\.png\|100\]\]/);
+        assert.ok(!updated.includes("https://cdn.example.com"));
+      }
+    );
+  });
+});
+
+describe("localize all and naming", () => {
+  test("localizes all notes, skips read-only notes, respects templates", async () => {
+    await withEnv(
+      {
+        files: {
+          "a.md": "![a](https://cdn.example.com/a.png)",
+          "sub/b.md": "![b](https://cdn.example.com/b.png)",
+          "locked.md": { kind: "text", text: "![l](https://cdn.example.com/l.png)", readonly: true },
+          "skip.txt": "![x](https://cdn.example.com/x.png)",
+        },
+        settings: {
+          FileNameTemplate: "${notename}-${originalname}-${md5:8}",
+          DateFormat: "YYYY",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
+        env.httpHandlers.set("https://cdn.example.com/l.png", png("l"));
+        await env.runCommand("localize-all");
+        assert.equal(env.confirms.length, 1);
+        assert.match(env.read("a.md"), /_resources\/a\/a-a-[0-9a-f]{8}\.png/);
+        assert.match(env.read("sub/b.md"), /_resources\/b\/b-b-[0-9a-f]{8}\.png/);
+        assert.equal(env.read("locked.md"), "![l](https://cdn.example.com/l.png)");
+        assert.equal(env.read("skip.txt"), "![x](https://cdn.example.com/x.png)");
+        assert.ok(env.notices.some((n) => /Processed 2 note\(s\), localized 2/.test(n.message)));
+      }
+    );
+  });
+
+  test("uses next-to-note folder with date and unique tokens", async () => {
+    await withEnv(
+      {
+        files: { "docs/note.md": "![a](https://cdn.example.com/a.png)" },
+        activePath: "docs/note.md",
+        settings: {
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "${notename}/${date}",
+          DateFormat: "YYYY",
+          pathInTags: "onlyRelative",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        const year = String(new Date().getFullYear());
+        const updated = env.read("docs/note.md");
+        assert.match(updated, new RegExp(`!\\[\\[note/${year}/[^|\\]]+\\.png(?:\\|[^\\]]*)?\\]\\]`));
+        assert.ok(env.exists(`docs/note/${year}/${Array.from(env.files.keys()).find((p) => p.startsWith(`docs/note/${year}/`)).split("/").pop()}`));
+      }
+    );
+  });
+
+  test("file name template sanitizes invalid characters and falls back to md5", async () => {
+    await withEnv(
+      {
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+        activePath: "note.md",
+        settings: { FileNameTemplate: "${notename}/${originalname}:bad?" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        const stored = Array.from(env.files.keys()).find((p) => p.startsWith("_resources/note/"));
+        assert.ok(stored);
+        const name = stored.split("/").pop();
+        assert.ok(!/[\\/:*?"<>|]/.test(name), name);
+        assert.ok(!name.includes("/"), name);
+      }
+    );
+  });
+
+  test("supports multiple notes confirming cancel does nothing", async () => {
+    await withEnv(
+      {
+        files: { "a.md": "![a](https://cdn.example.com/a.png)" },
+        settings: {},
+      },
+      async (env) => {
+        env.ctx.ui.confirm = async (options) => {
+          env.confirms.push(options);
+          return false;
+        };
+        await env.runCommand("localize-all");
+        assert.equal(env.read("a.md"), "![a](https://cdn.example.com/a.png)");
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+});
+
+describe("context menu, cursor and selection commands", () => {
+  test("editor menu enabled resolves link at position and downloads only that link", async () => {
+    const note = "first ![a](https://cdn.example.com/a.png)\nsecond ![b](https://cdn.example.com/b.png)\n";
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+      env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
+      const menu = env.menus[0];
+      const posB = note.indexOf("https://cdn.example.com/b.png");
+      assert.equal(menu.enabled(posB), true);
+      assert.equal(menu.enabled(note.indexOf("second")), true);
+      await menu.run(posB);
+      await env.waitSettled();
+      const updated = env.read("note.md");
+      assert.ok(updated.includes("https://cdn.example.com/a.png"));
+      assert.ok(!updated.includes("https://cdn.example.com/b.png"));
+      assert.equal(env.requests.length, 1);
+      assert.equal(env.requests[0].url, "https://cdn.example.com/b.png");
+    });
+  });
+
+  test("context menu can be disabled by setting", async () => {
+    const note = "![a](https://cdn.example.com/a.png)";
+    await withEnv(
+      { activePath: "note.md", files: { "note.md": note }, settings: { contextMenuDownload: false } },
+      async (env) => {
+        assert.equal(env.menus[0].enabled(note.indexOf("https://")), false);
+      }
+    );
+  });
+
+  test("command localize-at-cursor reports when no link at cursor", async () => {
+    await withEnv(
+      { activePath: "note.md", activeState: { cursor: 0 }, files: { "note.md": "plain text" } },
+      async (env) => {
+        env.setActive("note.md", 0);
+        await env.runCommand("localize-at-cursor");
+        assert.ok(env.notices.some((n) => /No remote media link/.test(n.message)));
+      }
+    );
+  });
+
+  test("convert selection to URI and HTML to Markdown", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "hello world" },
+      },
+      async (env) => {
+        env.activeState.selection = { from: 0, to: 5, text: "hello", empty: false };
+        await env.runCommand("convert-selection-to-uri");
+        assert.equal(env.read("note.md"), "hello world");
+
+        env.setFile("note.md", "a <b>bold</b>");
+        env.activeState.selection = { from: 2, to: 15, text: "<b>bold</b>", empty: false };
+        await env.runCommand("convert-selection-to-md");
+        assert.equal(env.read("note.md"), "a **bold**");
+      }
+    );
+  });
+
+  test("convert selection to URI encodes spaces", async () => {
+    await withEnv(
+      { activePath: "note.md", files: { "note.md": "a b" } },
+      async (env) => {
+        env.activeState.selection = { from: 0, to: 3, text: "a b", empty: false };
+        env.ctx.active.replaceSelection = (text) => {
+          env.write("note.md", "[" + text + "]");
+        };
+        await env.runCommand("convert-selection-to-uri");
+        assert.equal(env.read("note.md"), "[a%20b]");
+      }
+    );
+  });
+
+  test("set first heading as note name renames with uniquePath", async () => {
+    await withEnv(
+      {
+        activePath: "notes/old.md",
+        files: {
+          "notes/old.md": "# My: New/Name\nbody",
+          "notes/My New Name.md": "taken",
+        },
+      },
+      async (env) => {
+        await env.runCommand("set-title-as-name");
+        assert.ok(env.exists("notes/My New Name 2.md"), Array.from(env.files.keys()).join(","));
+        assert.ok(!env.exists("notes/old.md"));
+        assert.match(env.notices.at(-1).message, /My New Name 2\.md/);
+      }
+    );
+  });
+});
+
+describe("orphan cleanup", () => {
+  test("removes unreferenced files in note-specific folder after confirmation", async () => {
+    await withEnv(
+      {
+        activePath: "notes/doc.md",
+        files: {
+          "notes/doc.md": "![[notes/doc/img/used.png]]\n![[img/used2.png|100]]\n",
+          "notes/doc/img/used.png": png("used"),
+          "notes/doc/img/used2.png": png("used2"),
+          "notes/doc/img/orphan.png": png("orphan"),
+          "notes/doc/img/orphan2.png": png("orphan2"),
+        },
+        settings: { saveAttE: "nextToNoteS", mediaRootDir: "img/${notename}" },
+      },
+      async (env) => {
+        // Build paths expected: notes/img/doc (because join dirname(path) + img/doc)
+        env.setFile("notes/img/doc/used.png", png("used"));
+        env.setFile("notes/img/doc/used2.png", png("used2"));
+        env.setFile("notes/img/doc/orphan.png", png("orphan"));
+        env.setFile("notes/img/doc/orphan2.png", png("orphan2"));
+        env.setFile("notes/doc.md", "![[notes/img/doc/used.png]]\n![[img/doc/used2.png|100]]\n");
+        await env.runCommand("remove-orphans-note-folder");
+        assert.equal(env.confirms.length, 1);
+        assert.ok(env.trashCalls.includes("notes/img/doc/orphan.png"));
+        assert.ok(env.trashCalls.includes("notes/img/doc/orphan2.png"));
+        assert.ok(env.exists("notes/img/doc/used.png"));
+        assert.ok(env.exists("notes/img/doc/used2.png"));
+        assert.ok(!env.exists("notes/img/doc/orphan.png"));
+      }
+    );
+  });
+
+  test("note-folder orphan command warns when settings are incompatible", async () => {
+    await withEnv(
+      {
+        activePath: "notes/doc.md",
+        files: { "notes/doc.md": "x" },
+        settings: { saveAttE: "inFolderBelow" },
+      },
+      async (env) => {
+        await env.runCommand("remove-orphans-note-folder");
+        assert.equal(env.confirms.length, 0);
+        assert.ok(env.notices.some((n) => n.options.kind === "warning"));
+      }
+    );
+  });
+
+  test("removes orphans in arbitrary folder using references from all notes and canvases", async () => {
+    await withEnv(
+      {
+        files: {
+          "a.md": "![x](assets/used.png)\n",
+          "b.md": "[[assets/doc.pdf]]\n",
+          "board.canvas": JSON.stringify({ nodes: [{ type: "file", file: "assets/card.png" }] }),
+          "assets/used.png": png("used"),
+          "assets/doc.pdf": new TextEncoder().encode("%PDF-1.4"),
+          "assets/card.png": png("card"),
+          "assets/orphan.png": png("orphan"),
+        },
+        settings: { removeOrphansCompl: true },
+      },
+      async (env) => {
+        env.ctx.ui.input = async (options) => {
+          env.inputs.push(options);
+          assert.equal(options.validate("assets"), null);
+          assert.ok(options.validate("   "));
+          return "assets";
+        };
+        await env.runCommand("remove-orphans-folder");
+        assert.equal(env.confirms.length, 1);
+        assert.ok(env.removeCalls.includes("assets/orphan.png"));
+        assert.ok(env.exists("assets/used.png"));
+        assert.ok(env.exists("assets/doc.pdf"));
+        assert.ok(env.exists("assets/card.png"));
+        assert.ok(!env.exists("assets/orphan.png"));
+      }
+    );
+  });
+
+  test("uses trash when removing orphans unless permanent removal is enabled", async () => {
+    await withEnv(
+      {
+        files: {
+          "a.md": "hello",
+          "assets/orphan.png": png("orphan"),
+        },
+        settings: { removeOrphansCompl: false },
+      },
+      async (env) => {
+        env.ctx.ui.input = async () => "assets";
+        await env.runCommand("remove-orphans-folder");
+        assert.deepEqual(env.trashCalls, ["assets/orphan.png"]);
+        assert.deepEqual(env.removeCalls, []);
+      }
+    );
+  });
+});
+
+describe("automatic processing and lifecycle events", () => {
+  test("processes pasted remote link via active onChange debounce", async () => {
+    const note = "";
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { realTimeUpdate: true, realTimeUpdateInterval: 1 },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.emitActiveChange([{ from: 0, to: 0, insert: "![a](https://cdn.example.com/a.png)" }], "user");
+        env.write("note.md", "![a](https://cdn.example.com/a.png)");
+        await env.flushDebounced();
+        assert.ok(!env.read("note.md").includes("https://"), env.read("note.md"));
+        assert.ok(env.notices.some((n) => /processed/i.test(n.message)));
+      }
+    );
+  });
+
+  test("ignores api-sourced active changes and excludes folders", async () => {
+    await withEnv(
+      {
+        activePath: "Inbox/note.md",
+        files: { "Inbox/note.md": "" },
+        settings: {
+          realTimeUpdate: true,
+          ExcludedFoldersList: "Inbox",
+        },
+      },
+      async (env) => {
+        env.write("Inbox/note.md", "![a](https://cdn.example.com/a.png)");
+        env.emitActiveChange([{ from: 0, to: 0, insert: "![a](https://cdn.example.com/a.png)" }], "user");
+        await env.flushDebounced();
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("processes new note on create when processCreated is enabled", async () => {
+    await withEnv(
+      {
+        files: {},
+        settings: { realTimeUpdate: true, processCreated: true },
+      },
+      async (env) => {
+        env.write("new.md", "![a](https://cdn.example.com/a.png)");
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.emitVault("create", "new.md");
+        await env.flushDebounced();
+        assert.ok(!env.read("new.md").includes("https://"));
+      }
+    );
+  });
+
+  test("processes externally modified notes when automatic processing is on", async () => {
+    await withEnv(
+      {
+        files: { "sync.md": "old" },
+        settings: { realTimeUpdate: true },
+      },
+      async (env) => {
+        env.write("sync.md", "![a](https://cdn.example.com/a.png)");
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.emitVault("modify", "sync.md");
+        await env.flushDebounced();
+        assert.ok(!env.read("sync.md").includes("https://"));
+      }
+    );
+  });
+
+  test("renames attachment folder and updates relative links on note rename", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/old.md": "![[_resources/old/img.png]]",
+          "notes/_resources/old/img.png": png("img"),
+        },
+        settings: {
+          removeMediaFolder: true,
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "_resources/${notename}",
+          pathInTags: "onlyRelative",
+        },
+      },
+      async (env) => {
+        env.vault.rename("notes/old.md", "notes/new.md");
+        env.write("notes/new.md", "![[_resources/old/img.png]]");
+        env.emitVault("rename", "notes/new.md", "notes/old.md");
+        await env.waitSettled();
+        assert.ok(env.exists("notes/_resources/new/img.png"));
+        assert.ok(!env.exists("notes/_resources/old/img.png"));
+        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
+      }
+    );
+  });
+
+  test("pairs delete-old + create-new as a rename when host does not emit rename", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/old.md": "![[_resources/old/img.png]]",
+          "notes/_resources/old/img.png": png("img"),
+        },
+        settings: {
+          removeMediaFolder: true,
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "_resources/${notename}",
+          pathInTags: "onlyRelative",
+        },
+      },
+      async (env) => {
+        // Simulate host refresh diff: create(new) before delete(old)
+        env.vault.rename("notes/old.md", "notes/new.md");
+        env.emitVault("create", "notes/new.md");
+        await env.waitSettled();
+        env.emitVault("delete", "notes/old.md", null);
+        await env.waitSettled();
+        await env.flushTimeouts();
+        assert.ok(env.exists("notes/_resources/new/img.png"), Array.from(env.files.keys()).join(","));
+        assert.ok(!env.exists("notes/_resources/old/img.png"));
+        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
+        assert.equal(env.trashCalls.length, 0);
+      }
+    );
+  });
+
+  test("pairs delete-old then create-new as a rename", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/old.md": "![[_resources/old/img.png]]",
+          "notes/_resources/old/img.png": png("img"),
+        },
+        settings: {
+          removeMediaFolder: true,
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "_resources/${notename}",
+          pathInTags: "onlyRelative",
+        },
+      },
+      async (env) => {
+        env.vault.rename("notes/old.md", "notes/new.md");
+        env.emitVault("delete", "notes/old.md", null);
+        await env.waitSettled();
+        env.emitVault("create", "notes/new.md");
+        await env.waitSettled();
+        await env.flushTimeouts();
+        assert.ok(env.exists("notes/_resources/new/img.png"));
+        assert.equal(env.trashCalls.length, 0);
+        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
+      }
+    );
+  });
+
+  test("still trashes the folder after a real delete", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/doc.md": "x",
+          "notes/_resources/doc/img.png": png("img"),
+        },
+        settings: {
+          removeMediaFolder: true,
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "_resources/${notename}",
+        },
+      },
+      async (env) => {
+        env.files.delete("notes/doc.md");
+        env.emitVault("delete", "notes/doc.md", null);
+        await env.waitSettled();
+        assert.equal(env.trashCalls.length, 0, "trash is delayed to allow rename pairing");
+        await env.flushTimeouts();
+        assert.ok(env.trashCalls.includes("notes/_resources/doc"));
+        assert.ok(!env.exists("notes/_resources/doc/img.png"));
+      }
+    );
+  });
+
+  test("does not treat moving a note into .trash as a rename", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/doc.md": "![[_resources/doc/img.png]]",
+          "notes/_resources/doc/img.png": png("img"),
+        },
+        settings: {
+          removeMediaFolder: true,
+          saveAttE: "nextToNoteS",
+          mediaRootDir: "_resources/${notename}",
+          pathInTags: "onlyRelative",
+        },
+      },
+      async (env) => {
+        const content = env.read("notes/doc.md");
+        env.files.delete("notes/doc.md");
+        env.setFile(".trash/123/notes/doc.md", content);
+        env.emitVault("create", ".trash/123/notes/doc.md");
+        env.emitVault("delete", "notes/doc.md", null);
+        await env.waitSettled();
+        await env.flushTimeouts();
+        assert.ok(env.exists("notes/_resources/doc/img.png") === false || env.trashCalls.length > 0);
+        assert.ok(env.trashCalls.includes("notes/_resources/doc"));
+        assert.equal(env.read(".trash/123/notes/doc.md"), content);
+        assert.ok(!env.exists(".trash/123/notes/doc.md/_resources/doc/img.png"));
+        assert.ok(!env.notices.some((n) => /renamed/i.test(n.message)));
+      }
+    );
+  });
+
+  test("deactivate cancels pending debounce and stops further processing", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+        settings: { realTimeUpdate: true },
+      },
+      async (env) => {
+        env.deactivate();
+        env.emitActiveChange([{ from: 0, to: 0, insert: "![a](https://cdn.example.com/a.png)" }], "user");
+        await env.flushDebounced();
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+});
+
+describe("file type detection and md5", () => {
+  test("uses content type for URL without extension and detects SVG", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md": "![s](https://cdn.example.com/vector)\n![j](https://cdn.example.com/photo)\n",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/vector", svg("vector"));
+        env.httpHandlers.set("https://cdn.example.com/photo", jpg("photo"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /\.svg(?:\|[^\]]*)?\]\]/);
+        assert.match(updated, /\.jpg(?:\|[^\]]*)?\]\]/);
+      }
+    );
+  });
+
+  test("md5 template matches Node crypto over sampled text", async () => {
+    const crypto = require("node:crypto");
+    const img = png("known");
+    const expected = crypto
+      .createHash("md5")
+      .update([img.slice(0, 15000), img.slice(Math.round(img.length / 2), Math.round(img.length / 2) + 15000), img.slice(Math.max(0, img.length - 15000))].map((x) => new TextDecoder("utf-8").decode(x)).join(","))
+      .digest("hex");
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", img);
+        await env.runCommand("localize-current");
+        assert.match(env.read("note.md"), new RegExp(expected + "_MD5\\.png"));
+      }
+    );
+  });
+});
+
+describe("edge cases", () => {
+  test("handles URLs with parentheses and preserves markdown titles", async () => {
+    const note = '![wiki](https://en.wikipedia.org/wiki/File:Test_(image).png "A title")';
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { useMarkdownLinkFormat: true, useCaptions: true },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://en.wikipedia.org/wiki/File:Test_(image).png", png("wiki"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /!\[wiki\]\(<_resources\/note\/[^>]+\.png> "A title"\)/);
+      }
+    );
+  });
+
+  test("converts quoted and unquoted frontmatter markdown images to valid YAML", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md": [
+            "---",
+            'cover: "![alt](https://cdn.example.com/a.png)"',
+            "hero: ![b](https://cdn.example.com/b.png)",
+            "---",
+            "body",
+          ].join("\n"),
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /cover: "!\[\[_resources\/note\/[^\]]+\.png(?:\|[^\]]*)?\]\]"/);
+        assert.match(updated, /hero: "!\[\[_resources\/note\/[^\]]+\.png(?:\|[^\]]*)?\]\]"/);
+        assert.ok(!updated.includes("https://"));
+        const lines = updated.split("\n");
+        assert.ok(lines[1].split('"').length === 3 || lines[1].split('"').length === 1, lines[1]);
+        assert.ok(lines[2].split('"').length === 3, lines[2]);
+      }
+    );
+  });
+
+  test("useCaptions=false drops alt and size aliases", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md": "![alt](https://cdn.example.com/a.png)\n![[https://cdn.example.com/b.png|300]]",
+        },
+        settings: { useCaptions: false },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.ok(!updated.includes("|alt"));
+        assert.ok(!updated.includes("|300"));
+        assert.equal((updated.match(/!\[\[.*?\]\]/g) || []).length, 2);
+      }
+    );
+  });
+
+  test("concurrent localize commands are serialized without duplicate downloads", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await Promise.all([
+          env.ctx.ui && env.commands.get("localize-current").run(),
+          env.commands.get("localize-current").run(),
+        ]);
+        await env.waitSettled();
+        assert.equal(env.requests.length, 1);
+        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+        assert.equal(stored.length, 1);
+        assert.ok(!env.read("note.md").includes("https://"));
+      }
+    );
+  });
+
+  test("baseFileName and fullDirPath link modes", async () => {
+    await withEnv(
+      {
+        activePath: "deep/folder/note.md",
+        files: {
+          "deep/folder/note.md": "![a](https://cdn.example.com/a.png)",
+        },
+        settings: { pathInTags: "baseFileName" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        assert.match(env.read("deep/folder/note.md"), /!\[\[[^\]/]+_MD5\.png\|a\]\]/);
+      }
+    );
+    await withEnv(
+      {
+        activePath: "deep/folder/note.md",
+        files: {
+          "deep/folder/note.md": "![a](https://cdn.example.com/a.png)",
+        },
+        settings: { pathInTags: "fullDirPath" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
+        await env.runCommand("localize-current");
+        assert.match(env.read("deep/folder/note.md"), /!\[\[_resources\/note\/[^\]]+\.png\|a\]\]/);
+      }
+    );
+  });
+
+  test("ignores data-src attributes and translates real src attributes", async () => {
+    const note = '<img data-src="https://lazy.example.com/x.png" src="https://cdn.example.com/real.png">';
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/real.png", png("real"));
+      await env.runCommand("localize-current");
+      const updated = env.read("note.md");
+      assert.ok(updated.includes('data-src="https://lazy.example.com/x.png"'));
+      assert.ok(updated.includes('src="_resources/note/'));
+    });
+  });
+
+  test("note rename/delete hooks are no-ops when removeMediaFolder is off", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/old.md": "![[_resources/old/img.png]]",
+          "notes/_resources/old/img.png": png("img"),
+        },
+        settings: { removeMediaFolder: false, saveAttE: "nextToNoteS", mediaRootDir: "_resources/${notename}", pathInTags: "onlyRelative" },
+      },
+      async (env) => {
+        env.vault.rename("notes/old.md", "notes/new.md");
+        env.emitVault("rename", "notes/new.md", "notes/old.md");
+        env.emitVault("delete", "notes/old.md", null);
+        await env.waitSettled();
+        assert.ok(env.exists("notes/_resources/old/img.png"));
+        assert.equal(env.trashCalls.length, 0);
+      }
+    );
+  });
+
+  test("schema keys cover all normalized defaults", () => {
+    const fs = require("node:fs");
+    const source = fs.readFileSync(require("node:path").join(__dirname, "..", "main.js"), "utf8");
+    const block = source.match(/const DEFAULT_SETTINGS = Object\.freeze\(\{([\s\S]*?)\n\}\);/);
+    assert.ok(block);
+    const defaults = [...block[1].matchAll(/^\s+(\w+):/gm)].map((m) => m[1]);
+    const env = createEnv({});
+    return env.activate().then(async () => {
+      try {
+        const schemaKeys = env.schema.map((f) => f.key);
+        for (const key of defaults) {
+          assert.ok(schemaKeys.includes(key), "schema missing default key: " + key);
+        }
+      } finally {
+        env.deactivate();
+      }
+    });
+  });
+});
+
+describe("static contract checks", () => {
+  test("main.js has no forbidden host internals or module imports", () => {
+    const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "main.js"), "utf8");
+    assert.ok(!/\brequire\s*\(/.test(source));
+    assert.ok(!/^\s*import\s/m.test(source));
+    assert.ok(!/\bwindow\.app\b/.test(source));
+    assert.ok(!/document\.body\.append/.test(source));
+    assert.ok(!/\beval\s*\(/.test(source));
+    assert.ok(!/new\s+Function\b/.test(source));
+    assert.ok(!/\bprocess\.platform\b/.test(source));
+    assert.ok(!/\.cm-(editor|content)\b/.test(source));
+    assert.ok(!/"obsidian"/.test(source));
+  });
+
+  test("manifest declares native SDK, zh copy, permissions and network", () => {
+    const manifest = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "manifest.json"), "utf8"));
+    assert.equal(manifest.sdk, 1);
+    assert.equal(manifest.category, "files");
+    assert.ok(manifest.nameI18n && manifest.nameI18n.zh);
+    assert.ok(manifest.descriptionI18n && manifest.descriptionI18n.zh);
+    assert.ok(manifest.permissions.includes("vault:read"));
+    assert.ok(manifest.permissions.includes("vault:write"));
+    assert.ok(manifest.permissions.includes("http"));
+    assert.ok(Array.isArray(manifest.network) && manifest.network.length > 0);
+    assert.match(manifest.minAppVersion, /^0\.3\./);
+  });
+});

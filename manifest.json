@@ -1,0 +1,30 @@
+{
+  "id": "local-images-plus",
+  "name": "Local Images Plus",
+  "nameI18n": {
+    "zh": "本地图片 Plus"
+  },
+  "version": "1.0.0",
+  "description": "Download remote media and inline images into your local vault, rewrite links to the saved files, and clean up orphaned attachments.",
+  "descriptionI18n": {
+    "zh": "将远程媒体和网页内嵌图片下载到本地仓库，自动改写链接，并清理孤立附件。"
+  },
+  "category": "files",
+  "author": "liuke101",
+  "sdk": 1,
+  "main": "main.js",
+  "minAppVersion": "0.3.21",
+  "permissions": [
+    "vault:read",
+    "vault:write",
+    "workspace",
+    "editor:insert",
+    "settings",
+    "http"
+  ],
+  "network": [
+    "http://*",
+    "https://*"
+  ],
+  "icon": "icon.svg"
+}
