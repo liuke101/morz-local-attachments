@@ -1,8 +1,8 @@
 {
-  "id": "local-images-plus",
-  "name": "Local Images Plus",
+  "id": "local-attachments",
+  "name": "Local Attachments",
   "nameI18n": {
-    "zh": "本地图片 Plus"
+    "zh": "本地附件"
   },
   "version": "1.0.0",
   "description": "Download remote media and inline images into your local vault, rewrite links to the saved files, and clean up orphaned attachments.",

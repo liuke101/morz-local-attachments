@@ -1,9 +1,8 @@
-// Local Images Plus - native Morz SDK plugin.
+// Local Attachments - native Morz SDK plugin.
 // Single CommonJS file: pure helpers first, then a thin activate(ctx) shell.
-// No imports, no Node APIs, no host internals.
+// No imports, no Node APIs. Reads Morz attachment preferences from the window prefs store.
 
-const APP_NAME = "Local Images Plus";
-const SAMPLE_CHUNK = 15000;
+const APP_NAME = "Local Attachments";
 const MAX_COMPARE_BYTES = 100 * 1024 * 1024;
 const TIME_DIFF = 500;
 
@@ -25,18 +24,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   filesizeLimit: 0,
   ignoredExt: "cnt|php|htm|html",
   downUnknown: false,
-  PngToJpeg: false,
-  PngToJpegLocal: false,
-  ImgCompressionType: "image/jpeg",
-  JpegQuality: 80,
   ExcludedFoldersList: "",
-  FileNameTemplate: "${md5}_MD5",
   useMarkdownLinkFormat: false,
   pathInTags: "fullDirPath",
-  saveAttE: "inFolderBelow",
-  mediaRootDir: "_resources/${notename}",
-  DateFormat: "YYYY MM DD",
-  removeMediaFolder: false,
   removeOrphansCompl: false,
   processCanvas: true,
   includeps: "md|canvas",
@@ -45,16 +35,23 @@ const DEFAULT_SETTINGS = Object.freeze({
 });
 
 const SAVE_SOURCE_URL_VALUES = ["none", "link", "text", "caption"];
-const COMPRESSION_TYPES = ["image/jpeg", "image/webp"];
 const PATH_IN_TAGS_VALUES = ["fullDirPath", "onlyRelative", "baseFileName"];
-const SAVE_ATT_VALUES = ["inFolderBelow", "nextToNoteS"];
+
+const HOST_PREF_DEFAULTS = Object.freeze({
+  imageInsert: "assets",
+  imageFolder: "./assets",
+  imageFrontMatterKey: "",
+  imageRename: "keep",
+  imageRenameTemplate: "{date}-{name}",
+});
+const HOST_RENAME_VALUES = ["keep", "date", "hash", "template"];
 
 let DEBUG_ENABLED = false;
 
 function debugLog(...args) {
   if (DEBUG_ENABLED) {
     try {
-      console.log("[local-images-plus]", ...args);
+      console.log("[local-attachments]", ...args);
     } catch (_error) {
       // logging must never break processing
     }
@@ -77,17 +74,6 @@ function normalizeSettings(raw) {
       ? src[key]
       : DEFAULT_SETTINGS[key];
 
-  let fileNameTemplate = str("FileNameTemplate");
-  if (
-    typeof src.FileNameTemplate !== "string" &&
-    typeof src.useMD5ForNewAtt === "boolean"
-  ) {
-    fileNameTemplate = src.useMD5ForNewAtt ? "${md5}_MD5" : "${originalname}";
-  }
-
-  let saveAttE = oneOf("saveAttE", SAVE_ATT_VALUES);
-  if (src.saveAttE === "obsFolder") saveAttE = "inFolderBelow";
-
   return {
     showNotifications: bool("showNotifications"),
     contextMenuDownload: bool("contextMenuDownload"),
@@ -103,24 +89,65 @@ function normalizeSettings(raw) {
     filesizeLimit: Math.max(0, Number.isFinite(Number(src.filesizeLimit)) ? Math.trunc(Number(src.filesizeLimit)) : DEFAULT_SETTINGS.filesizeLimit),
     ignoredExt: str("ignoredExt"),
     downUnknown: bool("downUnknown"),
-    PngToJpeg: bool("PngToJpeg"),
-    PngToJpegLocal: bool("PngToJpegLocal"),
-    ImgCompressionType: oneOf("ImgCompressionType", COMPRESSION_TYPES),
-    JpegQuality: int("JpegQuality", 10, 100),
     ExcludedFoldersList: str("ExcludedFoldersList"),
-    FileNameTemplate: fileNameTemplate,
     useMarkdownLinkFormat: bool("useMarkdownLinkFormat"),
     pathInTags: oneOf("pathInTags", PATH_IN_TAGS_VALUES),
-    saveAttE,
-    mediaRootDir: str("mediaRootDir"),
-    DateFormat: str("DateFormat"),
-    removeMediaFolder: bool("removeMediaFolder"),
     removeOrphansCompl: bool("removeOrphansCompl"),
     processCanvas: bool("processCanvas"),
     includeps: str("includeps"),
     UrlExcludeRegexps: str("UrlExcludeRegexps"),
     debug: bool("debug"),
   };
+}
+
+function normalizeHostPrefs(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const str = (key) => (typeof src[key] === "string" ? src[key] : HOST_PREF_DEFAULTS[key]);
+  const rename =
+    typeof src.imageRename === "string" && HOST_RENAME_VALUES.indexOf(src.imageRename) !== -1
+      ? src.imageRename
+      : HOST_PREF_DEFAULTS.imageRename;
+  return {
+    imageInsert: str("imageInsert"),
+    imageFolder: str("imageFolder"),
+    imageFrontMatterKey: str("imageFrontMatterKey"),
+    imageRename: rename,
+    imageRenameTemplate: str("imageRenameTemplate"),
+  };
+}
+
+function readHostPrefs() {
+  let raw = {};
+  try {
+    if (
+      typeof window !== "undefined" &&
+      window &&
+      window.localStorage &&
+      typeof window.localStorage.getItem === "function"
+    ) {
+      const stored = window.localStorage.getItem("morz.preferences");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && typeof parsed === "object") raw = { ...raw, ...parsed };
+      }
+    }
+  } catch (_error) {
+    // storage may be unavailable or contain invalid JSON
+  }
+  try {
+    if (
+      typeof window !== "undefined" &&
+      window &&
+      window.morzApp &&
+      window.morzApp.prefs &&
+      typeof window.morzApp.prefs === "object"
+    ) {
+      raw = { ...raw, ...window.morzApp.prefs };
+    }
+  } catch (_error) {
+    // live host prefs may be unavailable
+  }
+  return normalizeHostPrefs(raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,86 +306,63 @@ function isLikelyUrl(link) {
 }
 
 // ---------------------------------------------------------------------------
-// Date formatting for ${date} (moment-style tokens without a dependency)
+// Date formatting (Morz attachment tokens)
 // ---------------------------------------------------------------------------
-
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-const MONTH_SHORT = [
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-const DAY_NAMES = [
-  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-];
-const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function ordinal(n) {
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 13) return n + "th";
-  const mod10 = n % 10;
-  if (mod10 === 1) return n + "st";
-  if (mod10 === 2) return n + "nd";
-  if (mod10 === 3) return n + "rd";
-  return n + "th";
-}
 
 function pad2(n) {
   return String(n).padStart(2, "0");
 }
 
-function formatDate(date, format) {
+function formatHostDate(date) {
   const d = date instanceof Date ? date : new Date();
-  const fmt = String(format == null ? "" : format);
-  const hours = d.getHours();
-  const h12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatHostStamp(date) {
+  const d = date instanceof Date ? date : new Date();
+  return (
+    String(d.getFullYear()) +
+    pad2(d.getMonth() + 1) +
+    pad2(d.getDate()) +
+    pad2(d.getHours()) +
+    pad2(d.getMinutes()) +
+    pad2(d.getSeconds())
+  );
+}
+
+function formatHostTime(date) {
+  return formatHostStamp(date).slice(8);
+}
+
+function formatHostTokens(date, format) {
+  const d = date instanceof Date ? date : new Date();
+  const ms = String(d.getMilliseconds()).padStart(3, "0");
   const tokens = {
     YYYY: String(d.getFullYear()),
-    YY: String(d.getFullYear()).slice(-2),
-    MMMM: MONTH_NAMES[d.getMonth()],
-    MMM: MONTH_SHORT[d.getMonth()],
+    YY: pad2(d.getFullYear() % 100),
     MM: pad2(d.getMonth() + 1),
     M: String(d.getMonth() + 1),
     DD: pad2(d.getDate()),
-    Do: ordinal(d.getDate()),
     D: String(d.getDate()),
-    dddd: DAY_NAMES[d.getDay()],
-    ddd: DAY_SHORT[d.getDay()],
-    dd: DAY_SHORT[d.getDay()].slice(0, 2),
-    d: String(d.getDay()),
-    HH: pad2(hours),
-    H: String(hours),
-    hh: pad2(h12),
-    h: String(h12),
+    HH: pad2(d.getHours()),
+    H: String(d.getHours()),
     mm: pad2(d.getMinutes()),
     m: String(d.getMinutes()),
     ss: pad2(d.getSeconds()),
     s: String(d.getSeconds()),
-    A: hours < 12 ? "AM" : "PM",
-    a: hours < 12 ? "am" : "pm",
+    SSS: ms,
+    SS: ms.slice(0, 2),
+    S: ms.slice(0, 1),
   };
-  return fmt.replace(
-    /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|A|a/g,
-    (match, literal) => (literal !== undefined ? literal : tokens[match])
+  return String(format == null ? "" : format).replace(
+    /YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s|SSS|SS|S/g,
+    (token) => (tokens[token] !== undefined ? tokens[token] : token)
   );
 }
 
 // ---------------------------------------------------------------------------
-// MD5 (pure JS) and binary helpers
+// Binary helpers
 // ---------------------------------------------------------------------------
-
-const MD5_SHIFTS = [
-  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-];
-const MD5_K = new Int32Array(64);
-for (let i = 0; i < 64; i++) {
-  MD5_K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
-}
 
 function utf8Bytes(str) {
   if (typeof TextEncoder === "function") return new TextEncoder().encode(str);
@@ -373,95 +377,6 @@ function utf8Bytes(str) {
     }
   }
   return new Uint8Array(out);
-}
-
-function md5Bytes(bytes) {
-  const len = bytes.length;
-  const pad = (64 - ((len + 9) % 64)) % 64;
-  const total = len + 9 + pad;
-  const buf = new Uint8Array(total);
-  buf.set(bytes);
-  buf[len] = 0x80;
-  const view = new DataView(buf.buffer);
-  const bitLo = (len * 8) >>> 0;
-  const bitHi = Math.floor((len * 8) / 4294967296) >>> 0;
-  view.setUint32(total - 8, bitLo, true);
-  view.setUint32(total - 4, bitHi, true);
-
-  let a0 = 0x67452301;
-  let b0 = 0xefcdab89;
-  let c0 = 0x98badcfe;
-  let d0 = 0x10325476;
-
-  for (let off = 0; off < total; off += 64) {
-    const m = new Int32Array(16);
-    for (let i = 0; i < 16; i++) m[i] = view.getInt32(off + i * 4, true);
-    let a = a0;
-    let b = b0;
-    let c = c0;
-    let d = d0;
-    for (let i = 0; i < 64; i++) {
-      let f;
-      let g;
-      if (i < 16) {
-        f = (b & c) | (~b & d);
-        g = i;
-      } else if (i < 32) {
-        f = (d & b) | (~d & c);
-        g = (5 * i + 1) % 16;
-      } else if (i < 48) {
-        f = b ^ c ^ d;
-        g = (3 * i + 5) % 16;
-      } else {
-        f = c ^ (b | ~d);
-        g = (7 * i) % 16;
-      }
-      const sum = (f + a + MD5_K[i] + m[g]) | 0;
-      a = d;
-      d = c;
-      c = b;
-      const shift = MD5_SHIFTS[i];
-      b = (b + ((sum << shift) | (sum >>> (32 - shift)))) | 0;
-    }
-    a0 = (a0 + a) | 0;
-    b0 = (b0 + b) | 0;
-    c0 = (c0 + c) | 0;
-    d0 = (d0 + d) | 0;
-  }
-
-  const words = [a0, b0, c0, d0];
-  let out = "";
-  for (let w = 0; w < words.length; w++) {
-    const value = words[w];
-    for (let i = 0; i < 4; i++) {
-      out += ((value >>> (i * 8)) & 0xff).toString(16).padStart(2, "0");
-    }
-  }
-  return out;
-}
-
-function md5String(str) {
-  return md5Bytes(utf8Bytes(str));
-}
-
-function extractSamples(bytes, chunk = SAMPLE_CHUNK) {
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const mid = Math.round(data.byteLength / 2);
-  return [
-    data.slice(0, chunk),
-    data.slice(mid, mid + chunk),
-    data.slice(Math.max(0, data.byteLength - chunk)),
-  ];
-}
-
-function md5Signature(samples) {
-  try {
-    const decoder = new TextDecoder("utf-8");
-    const joined = samples.map((sample) => decoder.decode(sample)).join(",");
-    return md5String(joined);
-  } catch (_error) {
-    return null;
-  }
 }
 
 function bytesToArrayBuffer(bytes) {
@@ -512,6 +427,200 @@ function decodeDataUrl(link) {
   }
   if (!bytes) return null;
   return { bytes, mime };
+}
+
+// ---------------------------------------------------------------------------
+// Morz Images and attachments preferences (folder and file naming)
+// ---------------------------------------------------------------------------
+
+function folderTemplateFromPrefs(prefs) {
+  const p = prefs || HOST_PREF_DEFAULTS;
+  if (p.imageInsert === "filename-assets") return "./${filename}.assets";
+  if (p.imageInsert === "custom") {
+    const custom = String(p.imageFolder == null ? "" : p.imageFolder).trim();
+    return custom || "./assets";
+  }
+  return "./assets";
+}
+
+function normalizeFrontmatterKey(value) {
+  return String(value == null ? "" : value)
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/:$/, "")
+    .trim();
+}
+
+function isValidFrontmatterKey(key) {
+  return /^[\p{L}_][\p{L}\p{N}_.-]*$/u.test(String(key == null ? "" : key));
+}
+
+function frontmatterFieldValue(fmPart, key) {
+  if (!fmPart || !key) return "";
+  const body = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(String(fmPart));
+  if (!body) return "";
+  const line = new RegExp("^" + escapeRegExp(key) + ":[ \\t]*(.+)$", "m").exec(
+    body[1].slice(0, 4000)
+  );
+  if (!line) return "";
+  return line[1].trim().replace(/^["']|["']$/g, "").trim();
+}
+
+function frontmatterFolderOverride(fmPart, prefs) {
+  if (!fmPart) return "";
+  const configured = normalizeFrontmatterKey(prefs && prefs.imageFrontMatterKey);
+  if (configured && isValidFrontmatterKey(configured)) {
+    const value = frontmatterFieldValue(fmPart, configured);
+    if (value) return value;
+  }
+  return frontmatterFieldValue(fmPart, "typora-copy-images-to");
+}
+
+function effectiveFolderTemplate(prefs, fmPart) {
+  const p = prefs || HOST_PREF_DEFAULTS;
+  const override = frontmatterFolderOverride(fmPart, p);
+  if (override && override.toLowerCase() !== "upload") return override;
+  return folderTemplateFromPrefs(p);
+}
+
+function renderFolderTemplate(template, date, noteName) {
+  const d = date instanceof Date ? date : new Date();
+  const name = String(noteName == null ? "" : noteName);
+  return String(template == null ? "" : template)
+    .replace(/\{date(?::([^}]*))?\}/gi, (match, fmt) =>
+      fmt ? formatHostTokens(d, fmt) : formatHostDate(d)
+    )
+    .replace(/\{time(?::([^}]*))?\}/gi, (match, fmt) =>
+      fmt ? formatHostTokens(d, fmt) : formatHostTime(d)
+    )
+    .replace(/\{notename\}/gi, name)
+    .replace(/\$\{filename\}/gi, name)
+    .replace(/[:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\\/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\/+|\/+$/g, "")
+    .trim();
+}
+
+function resolveAttachmentFolder(prefs, notePath, fmPart, date) {
+  const raw = effectiveFolderTemplate(prefs, fmPart);
+  const trimmed = String(raw == null ? "" : raw).trim();
+  const isRoot = /^[\\/]/.test(trimmed);
+  const withoutLeading = trimmed.replace(/^[\\/]+/, "");
+  const rendered =
+    renderFolderTemplate(withoutLeading, date, stem(notePath)) || (isRoot ? "" : "./assets");
+  return isRoot ? cleanRelPath(rendered) : joinPath(dirname(notePath), rendered);
+}
+
+function sourceNameFromLink(link, ext) {
+  const fallback = `image.${ext || "bin"}`;
+  if (!link || isDataUrl(link)) return fallback;
+  let pathname = "";
+  try {
+    pathname = new URL(link).pathname || "";
+  } catch (_error) {
+    pathname = String(link).split(/[?#]/)[0];
+  }
+  if (!pathname || pathname.endsWith("/")) return fallback;
+  let base = pathname.slice(pathname.lastIndexOf("/") + 1);
+  try {
+    base = decodeURIComponent(base);
+  } catch (_error) {
+    // keep raw segment
+  }
+  base = base
+    .replace(/[\\/:*?"<>|#%\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  return base ? base.slice(0, 120) : fallback;
+}
+
+function isGenericSourceName(name) {
+  const value = String(name == null ? "" : name).trim().toLowerCase();
+  return !value || /^image(?:\.[a-z0-9]+)?$/.test(value);
+}
+
+function sanitizeAttachmentBaseName(value, date) {
+  const cleaned = String(value == null ? "" : value)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+|[.\s]+$/g, "");
+  return cleaned || `image-${formatHostStamp(date)}`;
+}
+
+async function sha256Hash8(bytes) {
+  try {
+    if (
+      typeof crypto !== "undefined" &&
+      crypto &&
+      crypto.subtle &&
+      typeof crypto.subtle.digest === "function"
+    ) {
+      const digest = await crypto.subtle.digest("SHA-256", bytesToArrayBuffer(bytes));
+      return Array.from(new Uint8Array(digest).slice(0, 4))
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("");
+    }
+  } catch (_error) {
+    // fall through to timestamp fallback
+  }
+  return `image-${Date.now().toString(36)}`;
+}
+
+function renderAttachmentTemplate(template, vars, date) {
+  const d = date instanceof Date ? date : new Date();
+  const values = vars || {};
+  const text = (key, fallback) =>
+    String(values[key] === undefined || values[key] === null ? fallback : values[key]);
+  const rendered = String(template == null ? "" : template)
+    .replace(/\{date(?::([^}]*))?\}/gi, (match, fmt) =>
+      fmt ? formatHostTokens(d, fmt) : formatHostDate(d)
+    )
+    .replace(/\{time(?::([^}]*))?\}/gi, (match, fmt) =>
+      fmt ? formatHostTokens(d, fmt) : formatHostTime(d)
+    )
+    .replace(/\{name\}/gi, text("name", "image"))
+    .replace(/\{notename\}/gi, text("notename", ""))
+    .replace(/\{hash\}/gi, text("hash", ""))
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+|[.\s]+$/g, "");
+  return rendered || `image-${formatHostTime(d)}`;
+}
+
+async function buildAttachmentBaseName(prefs, sourceName, noteName, bytes, date) {
+  const p = prefs || HOST_PREF_DEFAULTS;
+  const d = date instanceof Date ? date : new Date();
+  const source = String(sourceName == null ? "" : sourceName);
+  const generic = isGenericSourceName(source);
+  const nameStem = stem(source);
+  if (p.imageRename === "hash") {
+    return sanitizeAttachmentBaseName(await sha256Hash8(bytes), d);
+  }
+  if (p.imageRename === "template") {
+    const hash = await sha256Hash8(bytes);
+    const template =
+      typeof p.imageRenameTemplate === "string" && p.imageRenameTemplate.length > 0
+        ? p.imageRenameTemplate
+        : HOST_PREF_DEFAULTS.imageRenameTemplate;
+    return renderAttachmentTemplate(
+      template,
+      {
+        name: generic ? "image" : nameStem,
+        notename: String(noteName == null ? "" : noteName),
+        hash,
+      },
+      d
+    );
+  }
+  if (p.imageRename === "date") {
+    const base = generic
+      ? `${formatHostDate(d)}-${formatHostTime(d)}`
+      : `${formatHostDate(d)}-${nameStem}`;
+    return sanitizeAttachmentBaseName(base, d);
+  }
+  const keepBase = generic ? `image-${formatHostStamp(d)}` : nameStem;
+  return sanitizeAttachmentBaseName(keepBase, d);
 }
 
 // ---------------------------------------------------------------------------
@@ -654,40 +763,6 @@ function getFileExt(bytes, linkOrName) {
 }
 
 // ---------------------------------------------------------------------------
-// Name templates and unique file resolution
-// ---------------------------------------------------------------------------
-
-const NAME_TEMPLATE_PATTERN = /\$\{(\w+)(?::(\d+))?\}/g;
-
-function renderNameTemplate(template, ctxVars, kind = "file") {
-  const values = ctxVars || {};
-  let rendered = String(template == null ? "" : template).replace(
-    NAME_TEMPLATE_PATTERN,
-    (match, name, lenStr) => {
-      const value = values[name];
-      if (value === undefined || value === null) return match;
-      const text = String(value);
-      if (lenStr !== undefined) {
-        const len = parseInt(lenStr, 10);
-        return len > 0 ? text.slice(0, len) : text;
-      }
-      return text;
-    }
-  );
-  if (kind !== "file") return rendered;
-
-  rendered = cFileName(rendered.replace(/[/\\?]+/g, " "));
-  rendered = rendered.replace(/\s+/g, " ").trim();
-  if (rendered.length > 200) {
-    rendered = rendered.slice(0, 200).replace(/[.\s]+$/, "");
-  }
-  rendered = rendered.replace(/^[.\s]+/, "").replace(/[.\s]+$/, "");
-  if (!rendered) rendered = values.md5 ? String(values.md5) : "";
-  if (!rendered) rendered = "image";
-  return rendered;
-}
-
-// ---------------------------------------------------------------------------
 // Replacement tag builder (same rules as the original plugin)
 // ---------------------------------------------------------------------------
 
@@ -772,27 +847,6 @@ function getRDir(notePath, settings, fileName) {
       break;
   }
   return { pathWiki, pathMd, pathMdAngle };
-}
-
-function attachmentDirForNote(mediaRootDir, noteName) {
-  return String(mediaRootDir || "").replace(/\$\{notename\}/g, noteName);
-}
-
-function replaceAttachmentFolderInLinks(content, oldRootDir, newRootDir) {
-  if (!oldRootDir || oldRootDir === newRootDir) return content;
-  const encodedOld = encodeURI(oldRootDir);
-  const encodedNew = encodeURI(newRootDir);
-  const replacements = [
-    ["[" + oldRootDir, "[" + newRootDir],
-    ["](" + encodedOld, "](" + encodedNew],
-    ["](<" + encodedOld, "](<" + encodedNew],
-    ["](<" + oldRootDir, "](<" + newRootDir],
-  ];
-  let updated = content;
-  for (let i = 0; i < replacements.length; i++) {
-    updated = updated.split(replacements[i][0]).join(replacements[i][1]);
-  }
-  return updated;
 }
 
 // ---------------------------------------------------------------------------
@@ -1601,53 +1655,11 @@ function isAttachmentReferenced(attachmentPath, refs) {
 }
 
 // ---------------------------------------------------------------------------
-// Media folders, downloads, compression and attachment writing
+// Downloads and attachment writing
 // ---------------------------------------------------------------------------
 
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/89.0.4389.82 Safari/537.36";
-
-function randomHex() {
-  return Math.random().toString(16).slice(2);
-}
-
-function getMediaDir(notePath, settings, unique) {
-  const noteName = stem(notePath);
-  const date = formatDate(new Date(), settings.DateFormat);
-  const vars = { notename: noteName, date, unique: unique || "" };
-  const rendered = renderNameTemplate(settings.mediaRootDir || "", vars, "path");
-  if (settings.saveAttE === "nextToNoteS") {
-    return joinPath(dirname(notePath), rendered);
-  }
-  return cleanRelPath(rendered);
-}
-
-function parseDataMime(link) {
-  const value = String(link == null ? "" : link);
-  const comma = value.indexOf(",");
-  if (comma < 0) return "";
-  const meta = value.slice(5, comma);
-  return (meta.split(";")[0] || "").trim().toLowerCase();
-}
-
-function originalNameFromLink(link) {
-  if (isDataUrl(link)) {
-    return extFromMime(parseDataMime(link)) || "image";
-  }
-  let pathname = "";
-  try {
-    pathname = new URL(link).pathname || "";
-  } catch (_error) {
-    pathname = String(link).split(/[?#]/)[0];
-  }
-  try {
-    pathname = decodeURI(pathname);
-  } catch (_error) {
-    // keep raw pathname
-  }
-  if (!pathname || pathname.endsWith("/")) return "";
-  return stem(pathname);
-}
 
 async function ensureDir(ctx, dir) {
   if (!dir) return;
@@ -1750,93 +1762,6 @@ async function downloadMedia(ctx, link, source, settings) {
   return { bytes: null, error: lastError || "Download failed" };
 }
 
-function loadImageElement(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Cannot load image"));
-    img.src = src;
-  });
-}
-
-function canvasToBlob(canvas, type, quality) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("canvas.toBlob returned null"))),
-      type,
-      quality
-    );
-  });
-}
-
-async function compressPng(ctx, settings, bytes) {
-  const quality = Math.max(0.4, Math.min(0.98, Number(settings.JpegQuality) / 100));
-  const targetType =
-    settings.ImgCompressionType === "image/webp" ? "image/webp" : "image/jpeg";
-
-  if (ctx.images && typeof ctx.images.compress === "function") {
-    try {
-      const input = new Blob([bytes], { type: "image/png" });
-      const output = await ctx.images.compress(input, {
-        type: targetType,
-        quality,
-      });
-      if (output && typeof output.arrayBuffer === "function") {
-        const outputBytes = new Uint8Array(await output.arrayBuffer());
-        if (outputBytes.length > 0) {
-          const type = String(output.type || "").toLowerCase();
-          let ext = "";
-          if (type === "image/webp") ext = "webp";
-          else if (type === "image/jpeg") ext = "jpeg";
-          else if (type === "image/png") ext = "png";
-          else if (type) ext = extFromMime(type) || "png";
-          if (ext) {
-            return { bytes: outputBytes, ext, mime: mimeFromExt(ext) };
-          }
-        }
-      }
-    } catch (error) {
-      debugLog("ctx.images.compress failed:", error);
-    }
-  }
-
-  if (
-    typeof document !== "undefined" &&
-    typeof Image !== "undefined" &&
-    typeof URL !== "undefined" &&
-    typeof URL.createObjectURL === "function"
-  ) {
-    const sourceUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-    try {
-      const image = await loadImageElement(sourceUrl);
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext("2d");
-      if (!context) return null;
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0);
-      const blob = await canvasToBlob(canvas, targetType, quality);
-      const outputBytes = new Uint8Array(await blob.arrayBuffer());
-      if (outputBytes.length === 0) return null;
-      const type = String(blob.type || targetType).toLowerCase();
-      const ext = type === "image/webp" ? "webp" : type === "image/jpeg" ? "jpeg" : "png";
-      return { bytes: outputBytes, ext, mime: mimeFromExt(ext) };
-    } catch (error) {
-      debugLog("Canvas compression failed:", error);
-      return null;
-    } finally {
-      try {
-        URL.revokeObjectURL(sourceUrl);
-      } catch (_error) {
-        // ignore revoke failure
-      }
-    }
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Per-note transform planning
 // ---------------------------------------------------------------------------
@@ -1851,8 +1776,6 @@ function createResult() {
     changed: false,
     htmlConverted: false,
     svgs: 0,
-    localCompressed: 0,
-    localRenamed: 0,
     readOnly: false,
     writtenPaths: new Set(),
   };
@@ -1932,25 +1855,15 @@ async function resolveRemoteMatch(rc, match) {
       rc.result.skipped++;
       return null;
     }
-    if (ext === "png" && rc.settings.PngToJpeg) {
-      const compressed = await compressPng(rc.ctx, rc.settings, bytes);
-      if (compressed && compressed.bytes && compressed.bytes.byteLength > 0) {
-        bytes = compressed.bytes;
-        ext = compressed.ext || "png";
-        mime = compressed.mime || mimeFromExt(ext);
-      }
-    }
 
-    const originalname = originalNameFromLink(link);
-    const md5 = md5Signature(extractSamples(bytes));
-    const nameCtx = {
-      md5,
-      originalname,
-      notename: rc.noteName,
-      date: formatDate(new Date(), rc.settings.DateFormat),
-      unique: randomHex(),
-    };
-    const baseName = renderNameTemplate(rc.settings.FileNameTemplate, nameCtx, "file");
+    const sourceName = sourceNameFromLink(link, ext);
+    const baseName = await buildAttachmentBaseName(
+      rc.hostPrefs,
+      sourceName,
+      rc.noteName,
+      bytes,
+      rc.now
+    );
     const resolved = await resolveUniqueName(rc.ctx, rc.mediaDir, baseName, ext, bytes);
     if (resolved.needWrite) {
       await writeAttachment(rc.ctx, resolved.fileName, bytes, mime || mimeFromExt(ext));
@@ -2003,186 +1916,6 @@ async function resolveRemoteMatch(rc, match) {
   return { edit: { from: match.start, to: match.end, insert: imageTag } };
 }
 
-async function resolveLocalTargetPath(ctx, notePath, link) {
-  const variants = [link];
-  try {
-    const decoded = decodeURI(link);
-    if (decoded !== link) variants.push(decoded);
-  } catch (_error) {
-    // keep raw
-  }
-  for (let i = 0; i < variants.length; i++) {
-    if (ctx.vault.resolveLink) {
-      try {
-        const resolved = await ctx.vault.resolveLink(variants[i], { source: notePath });
-        if (resolved) return resolved;
-      } catch (error) {
-        debugLog("resolveLink failed:", variants[i], error);
-      }
-    }
-  }
-  for (let i = 0; i < variants.length; i++) {
-    const candidate = joinPath(dirname(notePath), variants[i]);
-    if (candidate && (await ctx.vault.exists(candidate))) return candidate;
-  }
-  for (let i = 0; i < variants.length; i++) {
-    const candidate = cleanRelPath(variants[i]);
-    if (candidate && (await ctx.vault.exists(candidate))) return candidate;
-  }
-  return null;
-}
-
-async function resolveLocalMatch(rc, match) {
-  if (!rc.settings.PngToJpegLocal) return null;
-  if (
-    match.kind !== "wiki" &&
-    match.kind !== "md-image" &&
-    match.kind !== "html-img"
-  ) {
-    return null;
-  }
-  const link = match.link;
-  if (!link || isHttpUrl(link) || isDataUrl(link) || isFileUrl(link)) return null;
-  const cleanLink = String(link).split("#")[0].trim();
-  if (!cleanLink) return null;
-  const linkExt = extname(cleanLink).toLowerCase();
-  if (linkExt && linkExt !== ".png") return null;
-
-  let pathInfo = null;
-  const cachedByLink = rc.localByLink.get(link);
-  if (cachedByLink) {
-    pathInfo = cachedByLink.pathInfo;
-  } else {
-    const oldPath = await resolveLocalTargetPath(rc.ctx, rc.notePath, cleanLink);
-    if (!oldPath) {
-      rc.result.skipped++;
-      return null;
-    }
-    const resolvedExt = extname(oldPath).replace(/^\./, "").toLowerCase();
-    if (resolvedExt && resolvedExt !== "png") return null;
-    const cachedByPath = rc.localByPath.get(oldPath);
-    if (cachedByPath) {
-      pathInfo = cachedByPath.pathInfo;
-      rc.localByLink.set(link, { pathInfo });
-    } else {
-      if (rc.result.writtenPaths.has(oldPath)) return null;
-      let blob = null;
-      try {
-        blob = await rc.ctx.vault.readBlob(oldPath);
-      } catch (error) {
-        debugLog("Cannot read local attachment:", oldPath, error);
-      }
-      if (!blob) {
-        rc.result.skipped++;
-        return null;
-      }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const oldExt = getFileExt(bytes, oldPath);
-      if (oldExt !== "png") return null;
-
-      let finalBytes = bytes;
-      let finalExt = "png";
-      let finalMime = "image/png";
-      const compressed = await compressPng(rc.ctx, rc.settings, bytes);
-      if (compressed && compressed.bytes && compressed.bytes.byteLength > 0) {
-        finalBytes = compressed.bytes;
-        finalExt = compressed.ext || "png";
-        finalMime = compressed.mime || mimeFromExt(finalExt);
-      }
-
-      const md5 = md5Signature(extractSamples(finalBytes));
-      const nameCtx = {
-        md5,
-        originalname: stem(basename(oldPath)),
-        notename: rc.noteName,
-        date: formatDate(new Date(), rc.settings.DateFormat),
-        unique: randomHex(),
-      };
-      const baseName = renderNameTemplate(rc.settings.FileNameTemplate, nameCtx, "file");
-      const resolved = await resolveUniqueName(
-        rc.ctx,
-        rc.mediaDir,
-        baseName,
-        finalExt,
-        finalBytes
-      );
-      const newPath = resolved.fileName;
-      const bytesChanged = finalExt !== "png" || !bytesEqual(finalBytes, bytes);
-
-      if (!resolved.needWrite) {
-        if (oldPath !== newPath) {
-          try {
-            await rc.ctx.vault.remove(oldPath);
-          } catch (error) {
-            debugLog("Cannot remove duplicate local attachment:", oldPath, error);
-          }
-        }
-      } else if (newPath !== oldPath) {
-        if (!bytesChanged) {
-          try {
-            await ensureDir(rc.ctx, dirname(newPath));
-            await rc.ctx.vault.rename(oldPath, newPath);
-          } catch (error) {
-            await writeAttachment(rc.ctx, newPath, finalBytes, finalMime);
-            try {
-              await rc.ctx.vault.remove(oldPath);
-            } catch (_error) {
-              // ignore
-            }
-          }
-        } else {
-          await writeAttachment(rc.ctx, newPath, finalBytes, finalMime);
-          try {
-            await rc.ctx.vault.remove(oldPath);
-          } catch (error) {
-            debugLog("Cannot remove original local attachment:", oldPath, error);
-          }
-        }
-      }
-      if (bytesChanged) rc.result.localCompressed++;
-      if (oldPath !== newPath) {
-        rc.result.localRenamed++;
-        rc.result.writtenPaths.add(newPath);
-      } else if (bytesChanged) {
-        rc.result.writtenPaths.add(newPath);
-      }
-
-      pathInfo = getRDir(rc.notePath, rc.settings, newPath);
-      rc.localByLink.set(link, { pathInfo });
-      rc.localByPath.set(oldPath, { pathInfo });
-      rc.localByPath.set(newPath, { pathInfo });
-    }
-  }
-  if (!pathInfo) return null;
-
-  if (match.kind === "wiki") {
-    if (match.raw.slice(match.targetStart - match.start, match.targetEnd - match.start) === pathInfo.pathWiki) {
-      return null;
-    }
-    return {
-      edit: { from: match.targetStart, to: match.targetEnd, insert: pathInfo.pathWiki },
-    };
-  }
-  if (match.kind === "md-image") {
-    const newDest = rc.settings.useMarkdownLinkFormat
-      ? `<${pathInfo.pathMdAngle}>`
-      : pathInfo.pathMd;
-    if (match.raw.slice(match.destStart - match.start, match.destEnd - match.start) === newDest) {
-      return null;
-    }
-    return { edit: { from: match.destStart, to: match.destEnd, insert: newDest } };
-  }
-  if (match.kind === "html-img") {
-    const relStart = match.destStart - match.start;
-    const relEnd = match.destEnd - match.start;
-    const newTag =
-      match.raw.slice(0, relStart) + pathInfo.pathMd + match.raw.slice(relEnd);
-    if (newTag === match.raw) return null;
-    return { edit: { from: match.start, to: match.end, insert: newTag } };
-  }
-  return null;
-}
-
 async function externalizeSvgBlocks(rc, bodyPart) {
   const extracted = extractSvgBlocks(bodyPart);
   if (extracted.svgs.length === 0) return { text: bodyPart, changed: false };
@@ -2190,15 +1923,13 @@ async function externalizeSvgBlocks(rc, bodyPart) {
   for (let i = 0; i < extracted.svgs.length; i++) {
     const svgText = extracted.svgs[i];
     const bytes = utf8Bytes(svgText);
-    const md5 = md5Signature(extractSamples(bytes));
-    const nameCtx = {
-      md5,
-      originalname: "svg",
-      notename: rc.noteName,
-      date: formatDate(new Date(), rc.settings.DateFormat),
-      unique: randomHex(),
-    };
-    const baseName = renderNameTemplate(rc.settings.FileNameTemplate, nameCtx, "file");
+    const baseName = await buildAttachmentBaseName(
+      rc.hostPrefs,
+      "image.svg",
+      rc.noteName,
+      bytes,
+      rc.now
+    );
     const resolved = await resolveUniqueName(rc.ctx, rc.mediaDir, baseName, "svg", bytes);
     if (resolved.needWrite) {
       await writeAttachment(rc.ctx, resolved.fileName, bytes, "image/svg+xml");
@@ -2230,8 +1961,6 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
   if (!content) return { changed: false, content };
   if (isCanvas && !settings.processCanvas) return { changed: false, content };
 
-  const unique = randomHex();
-  const mediaDir = getMediaDir(notePath, settings, unique);
   const noteName = stem(notePath);
   let fmPart = "";
   let bodyPart = content;
@@ -2240,6 +1969,9 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     fmPart = split[0];
     bodyPart = split[1];
   }
+  const now = new Date();
+  const hostPrefs = readHostPrefs();
+  const mediaDir = resolveAttachmentFolder(hostPrefs, notePath, fmPart, now);
 
   let htmlConverted = false;
   if (
@@ -2265,13 +1997,12 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
     notePath,
     noteName,
     mediaDir,
-    unique,
+    hostPrefs,
+    now,
     source: isCanvas ? "" : getFrontmatterSource(fmPart),
     result,
     fileCache: new Map(),
     failedCache: new Map(),
-    localByLink: new Map(),
-    localByPath: new Map(),
   };
 
   if (!isCanvas && !opts.singleTarget) {
@@ -2300,9 +2031,6 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
       if (opts.singleTarget && !matchTargetsUrl(match, opts.singleTarget)) continue;
       result.scanned++;
       const resolved = await resolveRemoteMatch(rc, match);
-      if (resolved && resolved.edit) bodyEdits.push(resolved.edit);
-    } else if (!opts.singleTarget && settings.PngToJpegLocal) {
-      const resolved = await resolveLocalMatch(rc, match);
       if (resolved && resolved.edit) bodyEdits.push(resolved.edit);
     }
   }
@@ -2335,12 +2063,6 @@ function mightContainMedia(content, settings) {
   if (/data:[^)\s"'<>]*,/i.test(text)) return true;
   if (settings.convertHtmlToMd && /<img\b/i.test(text)) return true;
   if (/<svg[\s>][\s\S]*?<\/svg>/i.test(text)) return true;
-  if (
-    settings.PngToJpegLocal &&
-    /!\[\[[^\]]+\.png(?:\|[^\]]*)?\]\]|!?\[[^\]]*\]\([^)]+\.png/i.test(text)
-  ) {
-    return true;
-  }
   return false;
 }
 
@@ -2348,8 +2070,6 @@ function buildSettingsSchema(t) {
   const groupInterface = t("settings.group.interface", "Interface", "界面");
   const groupProcessing = t("settings.group.processing", "Processing", "处理");
   const groupLinks = t("settings.group.links", "Links and captions", "链接与标题");
-  const groupCompression = t("settings.group.compression", "Image compression", "图片压缩");
-  const groupFolders = t("settings.group.folders", "Folders and naming", "文件夹与命名");
   const groupFilters = t("settings.group.filters", "Filters", "过滤");
   const groupOrphans = t("settings.group.orphans", "Orphans and cleanup", "孤立附件与清理");
   const groupAdvanced = t("settings.group.advanced", "Advanced", "高级");
@@ -2528,119 +2248,9 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.useMarkdownLinkFormat,
     },
     {
-      key: "PngToJpeg",
-      type: "boolean",
-      group: groupCompression,
-      label: t(
-        "settings.PngToJpeg.label",
-        "Compress downloaded PNG images",
-        "压缩下载的 PNG 图片"
-      ),
-      help: t(
-        "settings.PngToJpeg.help",
-        "Re-encode downloaded PNG images using the compression type and quality below.",
-        "使用下方的压缩类型和质量重新编码下载的 PNG 图片。"
-      ),
-      value: DEFAULT_SETTINGS.PngToJpeg,
-    },
-    {
-      key: "PngToJpegLocal",
-      type: "boolean",
-      group: groupCompression,
-      label: t(
-        "settings.PngToJpegLocal.label",
-        "Compress and rename local PNG attachments",
-        "压缩并重命名本地 PNG 附件"
-      ),
-      help: t(
-        "settings.PngToJpegLocal.help",
-        "During note processing, compress PNG embeds that already live in the workspace and rename them with the file name template.",
-        "处理笔记时，压缩已在工作区中的 PNG 嵌入图片，并按文件名模板重命名。"
-      ),
-      value: DEFAULT_SETTINGS.PngToJpegLocal,
-    },
-    {
-      key: "ImgCompressionType",
-      type: "select",
-      group: groupCompression,
-      options: [
-        ["image/jpeg", t("settings.ImgCompressionType.jpeg", "JPEG", "JPEG")],
-        ["image/webp", t("settings.ImgCompressionType.webp", "WebP", "WebP")],
-      ],
-      label: t("settings.ImgCompressionType.label", "Compression type", "压缩类型"),
-      help: t(
-        "settings.ImgCompressionType.help",
-        "Output format for compressed images.",
-        "压缩图片的输出格式。"
-      ),
-      value: DEFAULT_SETTINGS.ImgCompressionType,
-    },
-    {
-      key: "JpegQuality",
-      type: "number",
-      min: 10,
-      max: 100,
-      group: groupCompression,
-      label: t("settings.JpegQuality.label", "Image quality", "图片质量"),
-      help: t(
-        "settings.JpegQuality.help",
-        "Quality for lossy compression, from 10 to 100.",
-        "有损压缩的质量，范围为 10 到 100。"
-      ),
-      value: DEFAULT_SETTINGS.JpegQuality,
-    },
-    {
-      key: "saveAttE",
-      type: "select",
-      group: groupFolders,
-      options: [
-        [
-          "inFolderBelow",
-          t("settings.saveAttE.inFolderBelow", "In the workspace folder specified below", "在工作区下方的指定文件夹中"),
-        ],
-        [
-          "nextToNoteS",
-          t("settings.saveAttE.nextToNoteS", "Next to the note in the folder specified below", "笔记旁指定文件夹中"),
-        ],
-      ],
-      label: t("settings.saveAttE.label", "Folder to save new attachments", "保存新附件的文件夹"),
-      help: t(
-        "settings.saveAttE.help",
-        "Choose where attachments are saved. The folder path below can use ${notename}, ${date}, and ${unique}.",
-        "选择附件的保存位置。下方路径可使用 ${notename}、${date} 和 ${unique}。"
-      ),
-      value: DEFAULT_SETTINGS.saveAttE,
-    },
-    {
-      key: "mediaRootDir",
-      type: "text",
-      group: groupFolders,
-      label: t("settings.mediaRootDir.label", "Media folder", "媒体文件夹"),
-      help: t(
-        "settings.mediaRootDir.help",
-        "Folder for downloaded media. Use ${notename} for the note name and ${date} for the formatted date, e.g. _resources/${notename}.",
-        "保存下载媒体的文件夹。可使用 ${notename} 表示笔记名、${date} 表示日期，例如 _resources/${notename}。"
-      ),
-      placeholder: "_resources/${notename}",
-      value: DEFAULT_SETTINGS.mediaRootDir,
-    },
-    {
-      key: "FileNameTemplate",
-      type: "text",
-      group: groupFolders,
-      label: t("settings.FileNameTemplate.label", "File name template", "文件名模板"),
-      help: t(
-        "settings.FileNameTemplate.help",
-        "Template for new attachment names. Variables: ${md5}, ${md5:N}, ${originalname}, ${notename}, ${date}, ${unique}. Default: ${md5}_MD5. Do not include path separators.",
-        "新附件名称模板。变量：${md5}、${md5:N}、${originalname}、${notename}、${date}、${unique}。默认：${md5}_MD5。不要包含路径分隔符。"
-      ),
-      placeholder: "${md5}_MD5",
-      value: DEFAULT_SETTINGS.FileNameTemplate,
-    },
-    {
       key: "pathInTags",
       type: "select",
-      group: groupFolders,
+      group: groupLinks,
       options: [
         ["fullDirPath", t("settings.pathInTags.fullDirPath", "Full path", "完整路径")],
         ["onlyRelative", t("settings.pathInTags.onlyRelative", "Relative to note", "相对于笔记")],
@@ -2653,19 +2263,6 @@ function buildSettingsSchema(t) {
         "选择链接中写入完整工作区路径、相对笔记的路径，还是仅文件名。"
       ),
       value: DEFAULT_SETTINGS.pathInTags,
-    },
-    {
-      key: "DateFormat",
-      type: "text",
-      group: groupFolders,
-      label: t("settings.DateFormat.label", "Date format", "日期格式"),
-      help: t(
-        "settings.DateFormat.help",
-        "Moment-style format for the ${date} variable, e.g. YYYY-MM-DD. Supports YYYY, YY, MMMM, MMM, MM, M, DD, D, Do, dddd, ddd, HH, H, hh, h, mm, m, ss, s, A, a.",
-        "${date} 变量的日期格式，例如 YYYY-MM-DD。支持 YYYY、YY、MMMM、MMM、MM、M、DD、D、Do、dddd、ddd、HH、H、hh、h、mm、m、ss、s、A、a。"
-      ),
-      placeholder: "YYYY MM DD",
-      value: DEFAULT_SETTINGS.DateFormat,
     },
     {
       key: "includeps",
@@ -2777,22 +2374,6 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.removeOrphansCompl,
     },
     {
-      key: "removeMediaFolder",
-      type: "boolean",
-      group: groupOrphans,
-      label: t(
-        "settings.removeMediaFolder.label",
-        "Move or rename the media folder with the note",
-        "随笔记移动或重命名媒体文件夹"
-      ),
-      help: t(
-        "settings.removeMediaFolder.help",
-        "When a note is deleted or renamed, move its per-note attachment folder to the trash or rename it. Works when saving next to the note with a ${notename} folder and relative links.",
-        "笔记被删除或重命名时，将其专属附件文件夹移至回收站或重命名。仅在“笔记旁指定文件夹”且文件夹包含 ${notename}、链接为相对路径时生效。"
-      ),
-      value: DEFAULT_SETTINGS.removeMediaFolder,
-    },
-    {
       key: "debug",
       type: "boolean",
       group: groupAdvanced,
@@ -2835,23 +2416,21 @@ module.exports = {
     let settings = normalizeSettings(null);
     let autoDebounce = null;
     const autoPending = new Set();
-    const pendingDeletes = new Map();
-    const recentCreates = new Map();
     let queue = Promise.resolve();
 
     function notice(message, options) {
       try {
         ctx.ui.notice(message, options || {});
       } catch (error) {
-        console.warn("[local-images-plus] notice failed:", error);
+        console.warn("[local-attachments] notice failed:", error);
       }
     }
 
     function reportError(error) {
       const detail =
         error && error.message ? String(error.message) : String(error == null ? "" : error);
-      console.warn("[local-images-plus]", error);
-      notice(t("notice.errorPrefix", "Local Images Plus error: ", "本地图片 Plus 出错：") + detail, {
+      console.warn("[local-attachments]", error);
+      notice(t("notice.errorPrefix", "Local Attachments error: ", "本地附件出错：") + detail, {
         kind: "error",
       });
     }
@@ -2891,7 +2470,7 @@ module.exports = {
         const raw = await ctx.settings.get();
         settings = normalizeSettings(raw);
       } catch (error) {
-        console.warn("[local-images-plus] Failed to load settings:", error);
+        console.warn("[local-attachments] Failed to load settings:", error);
         settings = normalizeSettings(null);
       }
       DEBUG_ENABLED = settings.debug;
@@ -2951,14 +2530,7 @@ module.exports = {
     }
 
     function hadWork(result) {
-      return (
-        result.changed ||
-        result.downloaded > 0 ||
-        result.svgs > 0 ||
-        result.localCompressed > 0 ||
-        result.localRenamed > 0 ||
-        result.htmlConverted
-      );
+      return result.changed || result.downloaded > 0 || result.svgs > 0 || result.htmlConverted;
     }
 
     function reportResult(result, notePath, manual) {
@@ -3085,7 +2657,7 @@ module.exports = {
           const result = await processNotePath(path, {});
           reportResult(result, path, false);
         } catch (error) {
-          console.warn("[local-images-plus] Automatic processing failed:", path, error);
+          console.warn("[local-attachments] Automatic processing failed:", path, error);
         }
       }
     }
@@ -3203,7 +2775,7 @@ module.exports = {
             failedAttachments += res.failed;
             if (res.failed > 0) failedNotes++;
           } catch (error) {
-            console.warn("[local-images-plus] Failed to process note:", path, error);
+            console.warn("[local-attachments] Failed to process note:", path, error);
             failedNotes++;
           }
         }
@@ -3341,281 +2913,6 @@ module.exports = {
       }
     }
 
-    async function folderHasAnyFiles(folder) {
-      if (!folder) return false;
-      try {
-        const list = await ctx.vault.list();
-        for (let i = 0; i < list.length; i++) {
-          const path = list[i].path;
-          if (path === folder || path.startsWith(folder + "/")) return true;
-        }
-        const attachments = await ctx.vault.attachments();
-        for (let i = 0; i < attachments.length; i++) {
-          const path = attachments[i].path;
-          if (path === folder || path.startsWith(folder + "/")) return true;
-        }
-      } catch (error) {
-        debugLog("folderHasAnyFiles failed:", folder, error);
-      }
-      return false;
-    }
-
-    function containsAttachmentFolderRef(content, rendered) {
-      if (!content || !rendered) return false;
-      if (content.indexOf(rendered) !== -1) return true;
-      try {
-        if (content.indexOf(encodeURI(rendered)) !== -1) return true;
-      } catch (_error) {
-        // ignore encoding failure
-      }
-      return false;
-    }
-
-    function cancelPendingDelete(path) {
-      const entry = pendingDeletes.get(path);
-      if (!entry) return null;
-      pendingDeletes.delete(path);
-      try {
-        ctx.timers.clear(entry.timerId);
-      } catch (_error) {
-        // ignore
-      }
-      return entry;
-    }
-
-    async function finalizePendingDelete(oldPath) {
-      const entry = pendingDeletes.get(oldPath);
-      if (!entry) return;
-      pendingDeletes.delete(oldPath);
-      try {
-        if (await ctx.vault.exists(oldPath)) return;
-        if (!(await folderHasAnyFiles(entry.folder))) return;
-        if (typeof ctx.vault.trash !== "function") {
-          notice(
-            t(
-              "notice.trashUnavailable",
-              "Trash is not available in this host; the attachment folder was kept.",
-              "当前宿主不支持回收站，附件文件夹已保留。"
-            ),
-            { kind: "warning" }
-          );
-          return;
-        }
-        await ctx.vault.trash(entry.folder);
-        if (settings.showNotifications) {
-          notice(
-            tf(
-              "notice.folderTrashed",
-              "Attachment folder {p} was moved to the trash.",
-              "附件文件夹 {p} 已移至回收站。",
-              { p: entry.folder }
-            ),
-            { kind: "info" }
-          );
-        }
-      } catch (error) {
-        console.warn("[local-images-plus] Failed to remove attachment folder:", error);
-        notice(
-          tf(
-            "notice.folderMoveFailed",
-            "Cannot move attachment folder: {error}",
-            "无法移动附件文件夹：{error}",
-            { error: error && error.message ? error.message : String(error) }
-          ),
-          { kind: "warning" }
-        );
-      }
-    }
-
-    async function handleVaultDelete(path) {
-      try {
-        if (!path || isHiddenPath(path)) return;
-        if (!settings.removeMediaFolder) return;
-        if (settings.saveAttE !== "nextToNoteS") return;
-        if (!isMarkdownPath(path) || !isIncludedFile(path, settings)) return;
-        if (typeof ctx.vault.exists === "function" && (await ctx.vault.exists(path))) {
-          return;
-        }
-        const template = settings.mediaRootDir || "";
-        if (!basename(template).includes("${notename}") || template.includes("${date}")) {
-          return;
-        }
-        const noteName = stem(path);
-        const rendered = renderNameTemplate(
-          template,
-          { notename: noteName, date: "", unique: "" },
-          "path"
-        );
-        const folder = joinPath(dirname(path), rendered);
-        if (!folder) return;
-        if (!(await folderHasAnyFiles(folder))) return;
-
-        // Hosts may surface a rename as delete(old) + create(new); pair them first.
-        const now = Date.now();
-        for (const entry of Array.from(recentCreates.entries())) {
-          const newPath = entry[0];
-          const record = entry[1];
-          if (now - record.at > 3000) {
-            recentCreates.delete(newPath);
-            continue;
-          }
-          if (containsAttachmentFolderRef(record.content, rendered)) {
-            recentCreates.delete(newPath);
-            await handleVaultRename(newPath, path);
-            return;
-          }
-        }
-
-        const timerId = ctx.timers.setTimeout(() => {
-          void finalizePendingDelete(path);
-        }, 900);
-        pendingDeletes.set(path, { folder, oldRendered: rendered, timerId });
-      } catch (error) {
-        console.warn("[local-images-plus] Failed to schedule attachment folder cleanup:", error);
-      }
-    }
-
-    async function handleVaultCreate(path) {
-      try {
-        if (!path || isHiddenPath(path)) return;
-        if (!settings.removeMediaFolder) return;
-        if (!isMarkdownPath(path) || !isIncludedFile(path, settings)) return;
-        if (
-          settings.saveAttE !== "nextToNoteS" ||
-          settings.pathInTags !== "onlyRelative"
-        ) {
-          return;
-        }
-        const template = settings.mediaRootDir || "";
-        if (!basename(template).includes("${notename}") || template.includes("${date}")) {
-          return;
-        }
-        let content = null;
-        try {
-          content = await ctx.vault.read(path);
-        } catch (_error) {
-          return;
-        }
-        if (content === null) return;
-
-        if (pendingDeletes.size > 0) {
-          for (const oldPath of Array.from(pendingDeletes.keys())) {
-            const entry = pendingDeletes.get(oldPath);
-            if (!entry) continue;
-            if (
-              typeof ctx.vault.exists === "function" &&
-              (await ctx.vault.exists(oldPath))
-            ) {
-              cancelPendingDelete(oldPath);
-              continue;
-            }
-            if (containsAttachmentFolderRef(content, entry.oldRendered)) {
-              cancelPendingDelete(oldPath);
-              await handleVaultRename(path, oldPath);
-              return;
-            }
-          }
-        }
-        const stamp = Date.now();
-        recentCreates.set(path, { at: stamp, content });
-        ctx.timers.setTimeout(() => {
-          const current = recentCreates.get(path);
-          if (current && current.at === stamp) recentCreates.delete(path);
-        }, 3000);
-      } catch (error) {
-        debugLog("handleVaultCreate failed:", error);
-      }
-    }
-
-    async function handleVaultRename(newPath, oldPath) {
-      try {
-        if (!newPath || !oldPath || isHiddenPath(newPath) || isHiddenPath(oldPath)) {
-          return;
-        }
-        cancelPendingDelete(oldPath);
-        if (!settings.removeMediaFolder) return;
-        if (settings.saveAttE !== "nextToNoteS" || settings.pathInTags !== "onlyRelative") {
-          return;
-        }
-        if (!isMarkdownPath(newPath) || !isIncludedFile(newPath, settings)) return;
-        if (isExcludedFolderPath(newPath, settings)) return;
-        const template = settings.mediaRootDir || "";
-        if (!basename(template).includes("${notename}") || template.includes("${date}")) {
-          return;
-        }
-        const oldName = stem(oldPath);
-        const newName = stem(newPath);
-        if (oldName === newName && dirname(oldPath) === dirname(newPath)) return;
-        const oldRendered = renderNameTemplate(
-          template,
-          { notename: oldName, date: "", unique: "" },
-          "path"
-        );
-        const newRendered = renderNameTemplate(
-          template,
-          { notename: newName, date: "", unique: "" },
-          "path"
-        );
-        const oldFolder = joinPath(dirname(oldPath), oldRendered);
-        const newFolder = joinPath(dirname(newPath), newRendered);
-        if (!oldFolder || oldFolder === newFolder) return;
-        if (!(await folderHasAnyFiles(oldFolder))) return;
-        try {
-          await ensureDir(ctx, dirname(newFolder));
-          await ctx.vault.rename(oldFolder, newFolder);
-        } catch (moveError) {
-          // Fallback for hosts whose rename() only handles files.
-          const movedFiles = [];
-          try {
-            const attachments = await ctx.vault.attachments();
-            for (let i = 0; i < attachments.length; i++) {
-              const p = attachments[i].path;
-              if (p.startsWith(oldFolder + "/")) {
-                movedFiles.push([p, joinPath(newFolder, p.slice(oldFolder.length + 1))]);
-              }
-            }
-          } catch (_error) {
-            // ignore listing failure
-          }
-          if (movedFiles.length === 0) throw moveError;
-          for (let i = 0; i < movedFiles.length; i++) {
-            await ensureDir(ctx, dirname(movedFiles[i][1]));
-            await ctx.vault.rename(movedFiles[i][0], movedFiles[i][1]);
-          }
-        }
-        if (settings.showNotifications) {
-          notice(
-            tf(
-              "notice.folderRenamed",
-              "Attachment folder was renamed to {p}",
-              "附件文件夹已重命名为 {p}",
-              { p: newFolder }
-            ),
-            { kind: "info" }
-          );
-        }
-        const oldPrefix = cleanRelPath(oldRendered);
-        const newPrefix = cleanRelPath(newRendered);
-        if (oldPrefix && newPrefix && oldPrefix !== newPrefix) {
-          await ctx.vault.process(newPath, (current) => {
-            const updated = replaceAttachmentFolderInLinks(current, oldPrefix, newPrefix);
-            return updated === current ? null : updated;
-          });
-        }
-      } catch (error) {
-        console.warn("[local-images-plus] Failed to move attachment folder:", error);
-        notice(
-          tf(
-            "notice.folderMoveFailed",
-            "Cannot move attachment folder: {error}",
-            "无法移动附件文件夹：{error}",
-            { error: error && error.message ? error.message : String(error) }
-          ),
-          { kind: "warning" }
-        );
-      }
-    }
-
     async function deleteOrphanFiles(paths) {
       let trashed = 0;
       let deleted = 0;
@@ -3634,7 +2931,7 @@ module.exports = {
           }
         } catch (error) {
           failed++;
-          console.warn("[local-images-plus] Failed to remove orphan:", path, error);
+          console.warn("[local-attachments] Failed to remove orphan:", path, error);
         }
       }
       return { trashed, deleted, failed };
@@ -3683,24 +2980,20 @@ module.exports = {
           );
           return;
         }
-        if (settings.saveAttE !== "nextToNoteS") {
+        const content = await ctx.vault.read(path);
+        const isCanvas = isCanvasPath(path);
+        const fmPart = isCanvas ? "" : splitFrontmatter(content)[0];
+        const hostPrefs = readHostPrefs();
+        const template = effectiveFolderTemplate(hostPrefs, fmPart);
+        const perNoteTemplate =
+          /(?:\{notename\}|\$\{filename\})/i.test(template) &&
+          !/\{date|\{time/i.test(template);
+        if (!perNoteTemplate) {
           notice(
             t(
               "notice.orphanNoteSettings",
-              "This command requires saving attachments next to the note with a folder name containing ${notename} and no ${date}. Change the folder settings first.",
-              "此命令需要启用“笔记旁指定文件夹”保存附件，且文件夹名包含 ${notename}、不含 ${date}。请先更改文件夹设置。"
-            ),
-            { kind: "warning" }
-          );
-          return;
-        }
-        const template = settings.mediaRootDir || "";
-        if (!basename(template).endsWith("${notename}") || template.includes("${date}")) {
-          notice(
-            t(
-              "notice.orphanNoteSettings",
-              "This command requires saving attachments next to the note with a folder name containing ${notename} and no ${date}. Change the folder settings first.",
-              "此命令需要启用“笔记旁指定文件夹”保存附件，且文件夹名包含 ${notename}、不含 ${date}。请先更改文件夹设置。"
+              "This command needs a per-note attachment folder. In Morz image settings, choose \"Copy to ./${filename}.assets\" or use a custom folder template with {notename} or ${filename}. You can also use \"Remove orphaned attachments in a folder...\" instead.",
+              "此命令需要按笔记命名的附件文件夹。请在 Morz 的插入图片设置中选择“复制到 ./${filename}.assets”，或使用包含 {notename} 或 ${filename} 的自定义文件夹模板。也可以改用“移除指定文件夹中的孤立附件…”。"
             ),
             { kind: "warning" }
           );
@@ -3717,13 +3010,7 @@ module.exports = {
           );
           return;
         }
-        const noteName = stem(path);
-        const rendered = renderNameTemplate(
-          template,
-          { notename: noteName, date: "", unique: "" },
-          "path"
-        );
-        const folder = joinPath(dirname(path), rendered);
+        const folder = resolveAttachmentFolder(hostPrefs, path, fmPart, new Date());
         const attachments = await ctx.vault.attachments();
         const candidates = attachments.filter(
           (file) => dirname(file.path) === folder && file.path !== path
@@ -3740,9 +3027,6 @@ module.exports = {
           );
           return;
         }
-        const content = await ctx.vault.read(path);
-        const isCanvas = isCanvasPath(path);
-        const fmPart = isCanvas ? "" : splitFrontmatter(content)[0];
         const refs = collectReferencesFromContent(content, isCanvas, fmPart);
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
@@ -3824,8 +3108,21 @@ module.exports = {
           );
           return;
         }
-        const configured = String(settings.mediaRootDir || "");
-        const defaultFolder = configured.includes("${") ? "" : cleanRelPath(configured);
+        let defaultFolder = "";
+        const activePath = getActivePath();
+        if (activePath) {
+          try {
+            const content = await ctx.vault.read(activePath);
+            const isCanvas = isCanvasPath(activePath);
+            const fmPart = isCanvas ? "" : splitFrontmatter(content)[0];
+            const hostPrefs = readHostPrefs();
+            defaultFolder =
+              resolveAttachmentFolder(hostPrefs, activePath, fmPart, new Date()) || "";
+          } catch (error) {
+            debugLog("Cannot resolve active note folder for orphan cleanup:", error);
+            defaultFolder = "";
+          }
+        }
         const input = await ctx.ui.input({
           title: t(
             "orphan.folder.title",
@@ -4293,20 +3590,11 @@ module.exports = {
 
     ctx.vault.on("create", (path) => {
       if (!path || isHiddenPath(path)) return;
-      void handleVaultCreate(path);
       if (!alive || !settings.realTimeUpdate || !settings.processCreated) return;
       if (!isIncludedFile(path, settings)) return;
       if (isExcludedFolderPath(path, settings)) return;
       if (!isMarkdownPath(path) && !(settings.processCanvas && isCanvasPath(path))) return;
       scheduleAuto(path);
-    });
-
-    ctx.vault.on("delete", (path) => {
-      void handleVaultDelete(path);
-    });
-
-    ctx.vault.on("rename", (path, oldPath) => {
-      if (oldPath) void handleVaultRename(path, oldPath);
     });
 
     if (ctx.active && typeof ctx.active.onChange === "function") {
@@ -4324,7 +3612,7 @@ module.exports = {
           if (isExcludedFolderPath(path, settings)) return;
           scheduleAuto(path);
         } catch (error) {
-          console.warn("[local-images-plus] Change handler failed:", error);
+          console.warn("[local-attachments] Change handler failed:", error);
         }
       });
     }
@@ -4348,7 +3636,7 @@ module.exports = {
       try {
         cleanupFns[i]();
       } catch (error) {
-        console.warn("[local-images-plus] Cleanup failed:", error);
+        console.warn("[local-attachments] Cleanup failed:", error);
       }
     }
     cleanupFns = [];

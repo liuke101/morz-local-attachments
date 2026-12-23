@@ -80,6 +80,44 @@ function createEnv(options = {}) {
   const i18nIssues = [];
   let schema = null;
   let language = options.language || "en";
+  const hasFakeHost = options.hostPrefs !== undefined || options.hostPrefsStorage !== undefined;
+  let previousWindowDescriptor = null;
+  let fakeWindowInstalled = false;
+
+  function installFakeWindow() {
+    if (!hasFakeHost || fakeWindowInstalled) return;
+    previousWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window") || null;
+    const fakeWindow = {};
+    if (options.hostPrefs !== undefined) {
+      fakeWindow.morzApp = { prefs: options.hostPrefs };
+    }
+    if (options.hostPrefsStorage !== undefined) {
+      fakeWindow.localStorage = {
+        getItem(key) {
+          return key === "morz.preferences" ? JSON.stringify(options.hostPrefsStorage) : null;
+        },
+        setItem() {},
+        removeItem() {},
+      };
+    }
+    Object.defineProperty(globalThis, "window", {
+      value: fakeWindow,
+      configurable: true,
+      writable: true,
+    });
+    fakeWindowInstalled = true;
+  }
+
+  function restoreFakeWindow() {
+    if (!fakeWindowInstalled) return;
+    fakeWindowInstalled = false;
+    if (previousWindowDescriptor) {
+      Object.defineProperty(globalThis, "window", previousWindowDescriptor);
+    } else {
+      delete globalThis.window;
+    }
+    previousWindowDescriptor = null;
+  }
   let settingsStore = {
     realTimeUpdate: false,
     ...(options.settings || {}),
@@ -527,7 +565,7 @@ function createEnv(options = {}) {
   };
 
   const ctx = {
-    manifest: { id: "local-images-plus", version: "1.0.0" },
+    manifest: { id: "local-attachments", version: "1.0.0" },
     i18n,
     vault,
     active,
@@ -629,11 +667,18 @@ function createEnv(options = {}) {
       return commands.get(id);
     },
     async activate() {
-      await plugin.activate(ctx);
+      installFakeWindow();
+      try {
+        await plugin.activate(ctx);
+      } catch (error) {
+        restoreFakeWindow();
+        throw error;
+      }
       return env;
     },
     deactivate() {
       plugin.deactivate();
+      restoreFakeWindow();
     },
   };
   return env;
@@ -667,7 +712,7 @@ describe("plugin surface", () => {
       assert.ok(env.ribbons.length === 1);
       assert.ok(env.menus.length === 1);
       assert.ok(env.fileTreeMenus.length === 1);
-      assert.ok(env.schema.length >= 25);
+      assert.ok(env.schema.length >= 20);
       const keys = env.schema.map((f) => f.key);
       for (const key of [
         "showNotifications",
@@ -675,19 +720,29 @@ describe("plugin surface", () => {
         "processFrontmatter",
         "useCaptions",
         "saveSourceUrl",
-        "saveAttE",
-        "mediaRootDir",
-        "FileNameTemplate",
         "pathInTags",
-        "PngToJpeg",
-        "PngToJpegLocal",
         "includeps",
         "UrlExcludeRegexps",
-        "removeMediaFolder",
+        "removeOrphansCompl",
         "debug",
       ]) {
         assert.ok(keys.includes(key), "missing schema key " + key);
       }
+      for (const key of [
+        "PngToJpeg",
+        "PngToJpegLocal",
+        "ImgCompressionType",
+        "JpegQuality",
+        "saveAttE",
+        "mediaRootDir",
+        "FileNameTemplate",
+        "DateFormat",
+        "removeMediaFolder",
+      ]) {
+        assert.ok(!keys.includes(key), "unexpected schema key " + key);
+      }
+      const linksGroup = env.schema.find((f) => f.key === "useCaptions").group;
+      assert.equal(env.schema.find((f) => f.key === "pathInTags").group, linksGroup);
       env.setLanguage("zh");
       const env2 = createEnv({ language: "zh" });
       await env2.activate();
@@ -730,13 +785,17 @@ describe("localize current note", () => {
         const updated = env.read("notes/My Note.md");
         assert.ok(!updated.includes("https://cdn.example.com"), updated);
         assert.ok(!updated.includes("data:image/png"));
-        const files = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/My Note/"));
-        assert.equal(files.length, 3, "three unique images should be stored: " + files.join(","));
+        const files = Array.from(env.files.keys()).filter((p) => p.startsWith("notes/assets/"));
+        assert.equal(files.length, 4, "four named images should be stored: " + files.join(","));
         assert.ok(files.every((p) => p.endsWith(".png")));
-        assert.match(updated, /cover: "!\[\[_resources\/My Note\/[^"]+\.png\]\]"/);
-        assert.match(updated, /!\[\[_resources\/My Note\/[^|\]]+\.png\|alt text\]\]/);
-        assert.match(updated, /!\[\[_resources\/My Note\/[^|]+\.png\|300\]\]/);
-        assert.match(updated, /!\[\[_resources\/My Note\/[^|\]]+\.png\|inline\]\]/);
+        assert.ok(files.includes("notes/assets/cover.png"));
+        assert.ok(files.includes("notes/assets/pic.png"));
+        assert.ok(files.includes("notes/assets/wiki.png"));
+        assert.ok(files.some((p) => /^notes\/assets\/image-\d{14}\.png$/.test(p)));
+        assert.match(updated, /cover: "!\[\[notes\/assets\/cover\.png\]\]"/);
+        assert.match(updated, /!\[\[notes\/assets\/pic\.png\|alt text\]\]/);
+        assert.match(updated, /!\[\[notes\/assets\/wiki\.png\|300\]\]/);
+        assert.match(updated, /!\[\[notes\/assets\/image-\d{14}\.png\|inline\]\]/);
         assert.ok(env.requests.some((r) => r.url === "https://cdn.example.com/pic.png"));
         assert.ok(env.requests.every((r) => r.init.method === "GET"));
         assert.ok(env.requests.every((r) => r.init.responseType === "bytes"));
@@ -747,17 +806,16 @@ describe("localize current note", () => {
 
   test("deduplicates identical remote content and reuses the existing file", async () => {
     const img = png("same");
-    const note = "![a](https://a.example.com/one.png)\n![b](https://b.example.com/two.png)\n";
+    const note = "![a](https://a.example.com/pic.png)\n![b](https://b.example.com/pic.png)\n";
     await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
-      env.httpHandlers.set("https://a.example.com/one.png", img);
-      env.httpHandlers.set("https://b.example.com/two.png", img);
+      env.httpHandlers.set("https://a.example.com/pic.png", img);
+      env.httpHandlers.set("https://b.example.com/pic.png", img);
       await env.runCommand("localize-current");
-      const files = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+      const files = Array.from(env.files.keys()).filter((p) => p.startsWith("assets/"));
       assert.equal(files.length, 1, "identical content should share one attachment");
       const updated = env.read("note.md");
-      const links = updated.match(/_resources\/note\/[^|\]]+/g);
-      assert.equal(links.length, 2);
-      assert.equal(links[0], links[1]);
+      assert.match(updated, /!\[\[assets\/pic\.png\|a\]\]/);
+      assert.match(updated, /!\[\[assets\/pic\.png\|b\]\]/);
     });
   });
 
@@ -774,7 +832,7 @@ describe("localize current note", () => {
         env.httpHandlers.set("https://cdn.example.com/thumb.jpg", thumb);
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /!\[\[_resources\/note\/[^|\]]+\.jpg(?:\|[^\]]*)?\]\]/);
+        assert.match(updated, /!\[\[assets\/thumb\.jpg(?:\|[^\]]*)?\]\]/);
         assert.match(updated, /\[Source\]\(https:\/\/page\.example\.com\/post\)/);
         assert.ok(env.requests.every((r) => r.url !== "https://page.example.com/post"));
       }
@@ -792,14 +850,13 @@ describe("localize current note", () => {
           useMarkdownLinkFormat: true,
           pathInTags: "onlyRelative",
           saveSourceUrl: "caption",
-          mediaRootDir: "assets",
         },
       },
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/x.png", img);
         await env.runCommand("localize-current");
         const updated = env.read("dir/note.md");
-        assert.match(updated, /!\[alt\]\(<\.\.\/assets\/[^>]+\.png> "https:\/\/cdn\.example\.com\/x\.png"\)/);
+        assert.match(updated, /!\[alt\]\(<assets\/x\.png> "https:\/\/cdn\.example\.com\/x\.png"\)/);
       }
     );
   });
@@ -824,10 +881,10 @@ describe("localize current note", () => {
         env.httpHandlers.set("https://cdn.example.com/cover.jpg", img);
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        const matches = updated.match(/"(_resources\/note\/[^"]+\.jpg)"/g);
+        const matches = updated.match(/"assets\/cover\.jpg"/g);
         assert.ok(matches && matches.length >= 2, updated);
         assert.ok(!updated.includes("https://cdn.example.com"));
-        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("assets/"));
         assert.equal(stored.length, 1);
       }
     );
@@ -853,7 +910,8 @@ describe("localize current note", () => {
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
         assert.ok(updated.includes("cover: https://cdn.example.com/cover.png"));
-        assert.ok(!updated.includes("body.png"));
+        assert.ok(!updated.includes("https://cdn.example.com/body.png"));
+        assert.ok(updated.includes("![[assets/body.png|b]]"));
         const bodyRequest = env.requests.find((r) => r.url.includes("body.png"));
         assert.ok(bodyRequest);
         const referer = bodyRequest.init.headers && bodyRequest.init.headers.Referer;
@@ -939,7 +997,7 @@ describe("localize current note", () => {
   });
 });
 
-describe("filters and compression", () => {
+describe("filters and file preservation", () => {
   test("applies URL exclusions, ignored extensions, unknown extensions, and size limit", async () => {
     const note = [
       "![excluded](https://ads.example.com/ad.png)",
@@ -970,7 +1028,7 @@ describe("filters and compression", () => {
         assert.ok(updated.includes("https://cdn.example.com/page.html"));
         assert.ok(updated.includes("https://cdn.example.com/blob"));
         assert.ok(updated.includes("https://cdn.example.com/tiny.png"));
-        assert.ok(!updated.includes("ok.png"));
+        assert.match(updated, /!\[\[assets\/ok\.png\|ok\]\]/);
         assert.ok(!env.requests.some((r) => r.url.includes("ads.example.com")), "excluded URL must not be fetched");
       }
     );
@@ -987,59 +1045,71 @@ describe("filters and compression", () => {
         env.httpHandlers.set("https://cdn.example.com/blob", new TextEncoder().encode("random bytes"));
         await env.runCommand("localize-current");
         assert.match(env.read("note.md"), /\.unknown/);
+        assert.ok(env.exists("assets/blob.unknown"));
         const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".unknown"));
         assert.ok(stored);
       }
     );
   });
 
-  test("compresses downloaded PNGs with ctx.images.compress and updates extension", async () => {
+  test("does not compress or re-encode downloaded PNGs even with old settings", async () => {
+    const img = png("web");
     await withEnv(
       {
         activePath: "note.md",
         files: { "note.md": "![p](https://cdn.example.com/p.png)" },
-        settings: { PngToJpeg: true, ImgCompressionType: "image/jpeg", JpegQuality: 70 },
+        settings: {
+          PngToJpeg: true,
+          PngToJpegLocal: true,
+          ImgCompressionType: "image/jpeg",
+          JpegQuality: 70,
+        },
       },
       async (env) => {
-        env.httpHandlers.set("https://cdn.example.com/p.png", png("web"));
+        env.httpHandlers.set("https://cdn.example.com/p.png", img);
         await env.runCommand("localize-current");
-        assert.equal(env.compressCalls.length, 1);
-        assert.equal(env.compressCalls[0].opts.type, "image/jpeg");
-        assert.ok(Math.abs(env.compressCalls[0].opts.quality - 0.7) < 0.001);
-        assert.match(env.read("note.md"), /\.jpeg(?:\|[^\]]*)?\]\]/);
-        const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".jpeg"));
-        assert.ok(stored);
-        assert.deepEqual(Array.from(env.files.get(stored).bytes.slice(0, 3)), [0xff, 0xd8, 0xff]);
+        assert.equal(env.compressCalls.length, 0);
+        assert.deepEqual(Array.from(env.files.get("assets/p.png").bytes), Array.from(img));
+        assert.match(env.read("note.md"), /!\[\[assets\/p\.png\|p\]\]/);
       }
     );
   });
 
-  test("compresses and renames local PNG embeds when PngToJpegLocal is enabled", async () => {
+  test("leaves existing local PNG embeds untouched", async () => {
     const localPng = png("local");
+    const remotePng = png("remote");
     await withEnv(
       {
         activePath: "notes/doc.md",
         files: {
-          "notes/doc.md": "![[_resources/old image.png|200]]\n![alt](_resources/old2.png)\n",
-          "_resources/old image.png": localPng,
-          "_resources/old2.png": localPng,
+          "notes/doc.md":
+            "![[assets/old image.png|200]]\n![alt](assets/old2.png)\n![remote](https://cdn.example.com/r.png)\n",
+          "notes/assets/old image.png": localPng,
+          "notes/assets/old2.png": localPng,
         },
         settings: {
           PngToJpegLocal: true,
           PngToJpeg: true,
           ImgCompressionType: "image/webp",
+          JpegQuality: 60,
           FileNameTemplate: "${notename}_${md5:8}",
         },
       },
       async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/r.png", remotePng);
         await env.runCommand("localize-current");
         const updated = env.read("notes/doc.md");
-        assert.match(updated, /!\[\[_resources\/doc\/doc_[0-9a-f]{8}\.webp\|200\]\]/);
-        assert.match(updated, /!\[alt\]\(_resources\/doc\/doc_[0-9a-f]{8}\.webp\)/);
-        assert.ok(!env.files.has("_resources/old image.png"));
-        assert.ok(!env.files.has("_resources/old2.png"));
-        const stored = Array.from(env.files.keys()).filter((p) => p.endsWith(".webp"));
-        assert.equal(stored.length, 1, "identical local PNGs deduplicate to one file: " + stored.join(","));
+        assert.equal(env.compressCalls.length, 0);
+        assert.equal(env.renameCalls.length, 0);
+        assert.equal(env.removeCalls.length, 0);
+        assert.ok(env.exists("notes/assets/old image.png"));
+        assert.ok(env.exists("notes/assets/old2.png"));
+        assert.deepEqual(Array.from(env.files.get("notes/assets/old image.png").bytes), Array.from(localPng));
+        assert.deepEqual(Array.from(env.files.get("notes/assets/old2.png").bytes), Array.from(localPng));
+        assert.ok(updated.includes("![[assets/old image.png|200]]"));
+        assert.ok(updated.includes("![alt](assets/old2.png)"));
+        assert.match(updated, /!\[\[notes\/assets\/r\.png\|remote\]\]/);
+        assert.ok(env.exists("notes/assets/r.png"));
       }
     );
   });
@@ -1052,10 +1122,10 @@ describe("SVG, HTML and canvas", () => {
       await env.runCommand("localize-current");
       const updated = env.read("note.md");
       assert.ok(!updated.includes("<circle"));
-      assert.match(updated, /!\[\[_resources\/note\/[^\]]+\.svg\]\]/);
+      assert.match(updated, /!\[\[assets\/image-\d{14}\.svg\]\]/);
       assert.ok(updated.includes("```html\n<svg><rect/></svg>\n```"), "code fence SVG must stay untouched");
       const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".svg"));
-      assert.ok(stored);
+      assert.ok(stored && stored.startsWith("assets/"));
       assert.ok(new TextDecoder().decode(env.files.get(stored).bytes).includes("<circle"));
     });
   });
@@ -1073,7 +1143,7 @@ describe("SVG, HTML and canvas", () => {
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
         assert.ok(!updated.includes("<img"));
-        assert.match(updated, /!\[\[_resources\/note\/[^|\]]+\.png\|A\]\]/);
+        assert.match(updated, /!\[\[assets\/a\.png\|A\]\]/);
       }
     );
   });
@@ -1084,7 +1154,7 @@ describe("SVG, HTML and canvas", () => {
       env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
       await env.runCommand("localize-current");
       const updated = env.read("note.md");
-      assert.match(updated, /<img src="_resources\/note\/[^"]+\.png" alt="A" width="100">/);
+      assert.match(updated, /<img src="assets\/a\.png" alt="A" width="100">/);
     });
   });
 
@@ -1106,16 +1176,16 @@ describe("SVG, HTML and canvas", () => {
         await env.runCommand("localize-all");
         const updated = env.read("board.canvas");
         const parsed = JSON.parse(updated);
-        assert.match(parsed.nodes[0].url, /^_resources\/board\/.+\.png$/);
-        assert.match(parsed.nodes[1].text, /!\[\[_resources\/board\/.+\.png\|100\]\]/);
+        assert.equal(parsed.nodes[0].url, "assets/pic.png");
+        assert.equal(parsed.nodes[1].text, "![[assets/pic.png|100]]");
         assert.ok(!updated.includes("https://cdn.example.com"));
       }
     );
   });
 });
 
-describe("localize all and naming", () => {
-  test("localizes all notes, skips read-only notes, respects templates", async () => {
+describe("localize all", () => {
+  test("localizes all notes and skips read-only notes", async () => {
     await withEnv(
       {
         files: {
@@ -1124,10 +1194,6 @@ describe("localize all and naming", () => {
           "locked.md": { kind: "text", text: "![l](https://cdn.example.com/l.png)", readonly: true },
           "skip.txt": "![x](https://cdn.example.com/x.png)",
         },
-        settings: {
-          FileNameTemplate: "${notename}-${originalname}-${md5:8}",
-          DateFormat: "YYYY",
-        },
       },
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
@@ -1135,53 +1201,13 @@ describe("localize all and naming", () => {
         env.httpHandlers.set("https://cdn.example.com/l.png", png("l"));
         await env.runCommand("localize-all");
         assert.equal(env.confirms.length, 1);
-        assert.match(env.read("a.md"), /_resources\/a\/a-a-[0-9a-f]{8}\.png/);
-        assert.match(env.read("sub/b.md"), /_resources\/b\/b-b-[0-9a-f]{8}\.png/);
+        assert.match(env.read("a.md"), /!\[\[assets\/a\.png\|a\]\]/);
+        assert.match(env.read("sub/b.md"), /!\[\[sub\/assets\/b\.png\|b\]\]/);
+        assert.ok(env.exists("a.md") && env.exists("assets/a.png"));
+        assert.ok(env.exists("sub/assets/b.png"));
         assert.equal(env.read("locked.md"), "![l](https://cdn.example.com/l.png)");
         assert.equal(env.read("skip.txt"), "![x](https://cdn.example.com/x.png)");
         assert.ok(env.notices.some((n) => /Processed 2 note\(s\), localized 2/.test(n.message)));
-      }
-    );
-  });
-
-  test("uses next-to-note folder with date and unique tokens", async () => {
-    await withEnv(
-      {
-        files: { "docs/note.md": "![a](https://cdn.example.com/a.png)" },
-        activePath: "docs/note.md",
-        settings: {
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "${notename}/${date}",
-          DateFormat: "YYYY",
-          pathInTags: "onlyRelative",
-        },
-      },
-      async (env) => {
-        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
-        await env.runCommand("localize-current");
-        const year = String(new Date().getFullYear());
-        const updated = env.read("docs/note.md");
-        assert.match(updated, new RegExp(`!\\[\\[note/${year}/[^|\\]]+\\.png(?:\\|[^\\]]*)?\\]\\]`));
-        assert.ok(env.exists(`docs/note/${year}/${Array.from(env.files.keys()).find((p) => p.startsWith(`docs/note/${year}/`)).split("/").pop()}`));
-      }
-    );
-  });
-
-  test("file name template sanitizes invalid characters and falls back to md5", async () => {
-    await withEnv(
-      {
-        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
-        activePath: "note.md",
-        settings: { FileNameTemplate: "${notename}/${originalname}:bad?" },
-      },
-      async (env) => {
-        env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
-        await env.runCommand("localize-current");
-        const stored = Array.from(env.files.keys()).find((p) => p.startsWith("_resources/note/"));
-        assert.ok(stored);
-        const name = stored.split("/").pop();
-        assert.ok(!/[\\/:*?"<>|]/.test(name), name);
-        assert.ok(!name.includes("/"), name);
       }
     );
   });
@@ -1200,6 +1226,327 @@ describe("localize all and naming", () => {
         await env.runCommand("localize-all");
         assert.equal(env.read("a.md"), "![a](https://cdn.example.com/a.png)");
         assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+});
+
+describe("Morz Images and attachments settings", () => {
+  test("uses default assets folder next to each note", async () => {
+    await withEnv(
+      {
+        files: {
+          "note.md": "![a](https://cdn.example.com/pic.png)",
+          "notes/My Note.md": "![a](https://cdn.example.com/pic.png)",
+          "sub/b.md": "![a](https://cdn.example.com/pic.png)",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/pic.png", png("pic"));
+        await env.runCommand("localize-all");
+        assert.ok(env.exists("assets/pic.png"));
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.ok(env.exists("sub/assets/pic.png"));
+        assert.match(env.read("note.md"), /!\[\[assets\/pic\.png\|a\]\]/);
+        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/pic\.png\|a\]\]/);
+        assert.match(env.read("sub/b.md"), /!\[\[sub\/assets\/pic\.png\|a\]\]/);
+      }
+    );
+  });
+
+  test("handles filename-assets, custom folder tokens, data-uri fallback and workspace root", async () => {
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefs: { imageInsert: "filename-assets" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/My Note.assets/p.png"));
+        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/My Note\.assets\/p\.png\|p\]\]/);
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefs: {
+          imageInsert: "custom",
+          imageFolder: "img/{notename}/{date:YYYY}",
+        },
+      },
+      async (env) => {
+        const year = String(new Date().getFullYear());
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        const folder = `notes/img/My Note/${year}`;
+        assert.ok(env.exists(`${folder}/p.png`));
+        assert.ok(env.read("notes/My Note.md").includes(`![[${folder}/p.png|p]]`));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefs: { imageInsert: "data-uri" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/p.png"));
+        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/p\.png\|p\]\]/);
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefs: { imageInsert: "custom", imageFolder: "/media/{notename}" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("media/My Note/p.png"));
+        assert.ok(env.read("notes/My Note.md").includes("![[media/My Note/p.png|p]]"));
+      }
+    );
+  });
+
+  test("uses frontmatter folder overrides and ignores upload", async () => {
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: {
+          "notes/post.md":
+            "---\ntypora-copy-images-to: ./clips\n---\n![p](https://cdn.example.com/p.png)",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/clips/p.png"));
+        assert.ok(env.read("notes/post.md").includes("![[notes/clips/p.png|p]]"));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: {
+          "notes/post.md": "---\nimg-dir: media\n---\n![p](https://cdn.example.com/p.png)",
+        },
+        hostPrefs: {
+          imageInsert: "custom",
+          imageFolder: "fallback",
+          imageFrontMatterKey: "img-dir:",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/media/p.png"));
+        assert.ok(env.read("notes/post.md").includes("![[notes/media/p.png|p]]"));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: {
+          "notes/post.md":
+            "---\ntypora-copy-images-to: clips\n---\n![p](https://cdn.example.com/p.png)",
+        },
+        hostPrefs: { imageFrontMatterKey: "bad key" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/clips/p.png"));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: {
+          "notes/post.md":
+            "---\ntypora-copy-images-to: upload\n---\n![p](https://cdn.example.com/p.png)",
+        },
+        hostPrefs: { imageInsert: "custom", imageFolder: "pics" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/pics/p.png"));
+        assert.ok(env.read("notes/post.md").includes("![[notes/pics/p.png|p]]"));
+      }
+    );
+  });
+
+  test("reads preferences from localStorage when morzApp is unavailable", async () => {
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+    const previousWindow = globalThis.window;
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: { "notes/post.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefsStorage: { imageInsert: "custom", imageFolder: "stored" },
+      },
+      async (env) => {
+        assert.equal(typeof globalThis.window.morzApp, "undefined");
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/stored/p.png"));
+        assert.ok(env.read("notes/post.md").includes("![[notes/stored/p.png|p]]"));
+      }
+    );
+    assert.equal(Object.prototype.hasOwnProperty.call(globalThis, "window"), hadWindow);
+    if (hadWindow) assert.equal(globalThis.window, previousWindow);
+    await withEnv(
+      {
+        activePath: "notes/post.md",
+        files: { "notes/post.md": "![p](https://cdn.example.com/p.png)" },
+        hostPrefsStorage: { imageInsert: "custom", imageFolder: "stored" },
+        hostPrefs: { imageInsert: "assets" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/p.png"));
+      }
+    );
+  });
+
+  test("uses host defaults when window is undefined", async () => {
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+    const previousWindow = globalThis.window;
+    delete globalThis.window;
+    try {
+      await withEnv(
+        {
+          activePath: "notes/My Note.md",
+          files: { "notes/My Note.md": "![p](https://cdn.example.com/p.png)" },
+        },
+        async (env) => {
+          env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
+          await env.runCommand("localize-current");
+          assert.ok(env.exists("notes/assets/p.png"));
+          assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/p\.png\|p\]\]/);
+        }
+      );
+    } finally {
+      if (hadWindow) globalThis.window = previousWindow;
+    }
+  });
+
+  test("keep naming keeps source names and sanitizes invalid characters", async () => {
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md":
+            "![p](https://cdn.example.com/a%3Ab.png)\n![g](https://cdn.example.com/image.png)",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/a%3Ab.png", png("colon"));
+        env.httpHandlers.set("https://cdn.example.com/image.png", png("generic"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.ok(env.exists("assets/a-b.png"));
+        assert.match(updated, /!\[\[assets\/a-b\.png\|p\]\]/);
+        assert.match(updated, /!\[\[assets\/image-\d{14}\.png\|g\]\]/);
+      }
+    );
+  });
+
+  test("date and hash rename modes", async () => {
+    const crypto = require("node:crypto");
+    const dataPng = png("inline");
+    const img = png("hashed");
+    const hash = crypto.createHash("sha256").update(Buffer.from(img)).digest("hex").slice(0, 8);
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: {
+          "note.md": `![p](https://cdn.example.com/photo.png)\n![g](${dataUrl(dataPng, "image/png")})`,
+        },
+        hostPrefs: { imageRename: "date" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/photo.png", png("photo"));
+        await env.runCommand("localize-current");
+        const updated = env.read("note.md");
+        assert.match(updated, /!\[\[assets\/\d{4}-\d{2}-\d{2}-photo\.png\|p\]\]/);
+        assert.match(updated, /!\[\[assets\/\d{4}-\d{2}-\d{2}-\d{6}\.png\|g\]\]/);
+      }
+    );
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![p](https://cdn.example.com/photo.png)" },
+        hostPrefs: { imageRename: "hash" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/photo.png", img);
+        await env.runCommand("localize-current");
+        assert.ok(env.exists(`assets/${hash}.png`));
+        assert.match(
+          env.read("note.md"),
+          new RegExp(`!\\[\\[assets/${hash}\\.png\\|p\\]\\]`)
+        );
+      }
+    );
+  });
+
+  test("template rename mode expands variables, sanitizes, and falls back", async () => {
+    const crypto = require("node:crypto");
+    const img = png("templated");
+    const hash = crypto.createHash("sha256").update(Buffer.from(img)).digest("hex").slice(0, 8);
+    const year = String(new Date().getFullYear());
+    await withEnv(
+      {
+        activePath: "notes/My Note.md",
+        files: { "notes/My Note.md": "![p](https://cdn.example.com/pic.png)" },
+        hostPrefs: {
+          imageRename: "template",
+          imageRenameTemplate: "{notename} {name} {date:YYYY} {time:HHmmss} {hash}",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/pic.png", img);
+        await env.runCommand("localize-current");
+        const stored = Array.from(env.files.keys()).find((p) => p.startsWith("notes/assets/"));
+        assert.ok(stored);
+        assert.match(
+          stored,
+          new RegExp(`^notes/assets/My Note pic ${year} \\d{6} ${hash}\\.png$`)
+        );
+      }
+    );
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": "![p](https://cdn.example.com/pic.png)" },
+        hostPrefs: {
+          imageRename: "template",
+          imageRenameTemplate: "..{name}:bad?..",
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/pic.png", png("pic"));
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("assets/pic-bad-.png"));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": `![g](${dataUrl(png("x"), "image/png")})` },
+        hostPrefs: { imageRename: "template", imageRenameTemplate: "..." },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.match(env.read("note.md"), /!\[\[assets\/image-\d{6}\.png\|g\]\]/);
       }
     );
   });
@@ -1299,26 +1646,20 @@ describe("context menu, cursor and selection commands", () => {
 });
 
 describe("orphan cleanup", () => {
-  test("removes unreferenced files in note-specific folder after confirmation", async () => {
+  test("removes unreferenced files in a custom per-note folder after confirmation", async () => {
     await withEnv(
       {
         activePath: "notes/doc.md",
         files: {
-          "notes/doc.md": "![[notes/doc/img/used.png]]\n![[img/used2.png|100]]\n",
-          "notes/doc/img/used.png": png("used"),
-          "notes/doc/img/used2.png": png("used2"),
-          "notes/doc/img/orphan.png": png("orphan"),
-          "notes/doc/img/orphan2.png": png("orphan2"),
+          "notes/doc.md": "![[notes/img/doc/used.png]]\n![[img/doc/used2.png|100]]\n",
+          "notes/img/doc/used.png": png("used"),
+          "notes/img/doc/used2.png": png("used2"),
+          "notes/img/doc/orphan.png": png("orphan"),
+          "notes/img/doc/orphan2.png": png("orphan2"),
         },
-        settings: { saveAttE: "nextToNoteS", mediaRootDir: "img/${notename}" },
+        hostPrefs: { imageInsert: "custom", imageFolder: "img/{notename}" },
       },
       async (env) => {
-        // Build paths expected: notes/img/doc (because join dirname(path) + img/doc)
-        env.setFile("notes/img/doc/used.png", png("used"));
-        env.setFile("notes/img/doc/used2.png", png("used2"));
-        env.setFile("notes/img/doc/orphan.png", png("orphan"));
-        env.setFile("notes/img/doc/orphan2.png", png("orphan2"));
-        env.setFile("notes/doc.md", "![[notes/img/doc/used.png]]\n![[img/doc/used2.png|100]]\n");
         await env.runCommand("remove-orphans-note-folder");
         assert.equal(env.confirms.length, 1);
         assert.ok(env.trashCalls.includes("notes/img/doc/orphan.png"));
@@ -1330,17 +1671,52 @@ describe("orphan cleanup", () => {
     );
   });
 
-  test("note-folder orphan command warns when settings are incompatible", async () => {
+  test("note-folder orphan command warns for the shared default folder", async () => {
     await withEnv(
       {
         activePath: "notes/doc.md",
         files: { "notes/doc.md": "x" },
-        settings: { saveAttE: "inFolderBelow" },
+        hostPrefs: { imageInsert: "assets" },
       },
       async (env) => {
         await env.runCommand("remove-orphans-note-folder");
         assert.equal(env.confirms.length, 0);
-        assert.ok(env.notices.some((n) => n.options.kind === "warning"));
+        const warning = env.notices.find((n) => n.options.kind === "warning");
+        assert.ok(warning);
+        assert.match(warning.message, /Remove orphaned attachments in a folder/);
+      }
+    );
+  });
+
+  test("orphan folder command defaults to the active note's resolved folder", async () => {
+    await withEnv(
+      {
+        activePath: "notes/doc.md",
+        files: { "notes/doc.md": "x" },
+        hostPrefs: { imageInsert: "custom", imageFolder: "img/{notename}" },
+      },
+      async (env) => {
+        env.ctx.ui.input = async (options) => {
+          env.inputs.push(options);
+          return null;
+        };
+        await env.runCommand("remove-orphans-folder");
+        assert.equal(env.inputs[0].value, "notes/img/doc");
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/doc.md",
+        files: { "notes/doc.md": "x" },
+        hostPrefs: { imageInsert: "custom", imageFolder: "/" },
+      },
+      async (env) => {
+        env.ctx.ui.input = async (options) => {
+          env.inputs.push(options);
+          return null;
+        };
+        await env.runCommand("remove-orphans-folder");
+        assert.equal(env.inputs[0].value, "");
       }
     );
   });
@@ -1467,146 +1843,6 @@ describe("automatic processing and lifecycle events", () => {
     );
   });
 
-  test("renames attachment folder and updates relative links on note rename", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/old.md": "![[_resources/old/img.png]]",
-          "notes/_resources/old/img.png": png("img"),
-        },
-        settings: {
-          removeMediaFolder: true,
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "_resources/${notename}",
-          pathInTags: "onlyRelative",
-        },
-      },
-      async (env) => {
-        env.vault.rename("notes/old.md", "notes/new.md");
-        env.write("notes/new.md", "![[_resources/old/img.png]]");
-        env.emitVault("rename", "notes/new.md", "notes/old.md");
-        await env.waitSettled();
-        assert.ok(env.exists("notes/_resources/new/img.png"));
-        assert.ok(!env.exists("notes/_resources/old/img.png"));
-        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
-      }
-    );
-  });
-
-  test("pairs delete-old + create-new as a rename when host does not emit rename", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/old.md": "![[_resources/old/img.png]]",
-          "notes/_resources/old/img.png": png("img"),
-        },
-        settings: {
-          removeMediaFolder: true,
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "_resources/${notename}",
-          pathInTags: "onlyRelative",
-        },
-      },
-      async (env) => {
-        // Simulate host refresh diff: create(new) before delete(old)
-        env.vault.rename("notes/old.md", "notes/new.md");
-        env.emitVault("create", "notes/new.md");
-        await env.waitSettled();
-        env.emitVault("delete", "notes/old.md", null);
-        await env.waitSettled();
-        await env.flushTimeouts();
-        assert.ok(env.exists("notes/_resources/new/img.png"), Array.from(env.files.keys()).join(","));
-        assert.ok(!env.exists("notes/_resources/old/img.png"));
-        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
-        assert.equal(env.trashCalls.length, 0);
-      }
-    );
-  });
-
-  test("pairs delete-old then create-new as a rename", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/old.md": "![[_resources/old/img.png]]",
-          "notes/_resources/old/img.png": png("img"),
-        },
-        settings: {
-          removeMediaFolder: true,
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "_resources/${notename}",
-          pathInTags: "onlyRelative",
-        },
-      },
-      async (env) => {
-        env.vault.rename("notes/old.md", "notes/new.md");
-        env.emitVault("delete", "notes/old.md", null);
-        await env.waitSettled();
-        env.emitVault("create", "notes/new.md");
-        await env.waitSettled();
-        await env.flushTimeouts();
-        assert.ok(env.exists("notes/_resources/new/img.png"));
-        assert.equal(env.trashCalls.length, 0);
-        assert.equal(env.read("notes/new.md"), "![[_resources/new/img.png]]");
-      }
-    );
-  });
-
-  test("still trashes the folder after a real delete", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/doc.md": "x",
-          "notes/_resources/doc/img.png": png("img"),
-        },
-        settings: {
-          removeMediaFolder: true,
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "_resources/${notename}",
-        },
-      },
-      async (env) => {
-        env.files.delete("notes/doc.md");
-        env.emitVault("delete", "notes/doc.md", null);
-        await env.waitSettled();
-        assert.equal(env.trashCalls.length, 0, "trash is delayed to allow rename pairing");
-        await env.flushTimeouts();
-        assert.ok(env.trashCalls.includes("notes/_resources/doc"));
-        assert.ok(!env.exists("notes/_resources/doc/img.png"));
-      }
-    );
-  });
-
-  test("does not treat moving a note into .trash as a rename", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/doc.md": "![[_resources/doc/img.png]]",
-          "notes/_resources/doc/img.png": png("img"),
-        },
-        settings: {
-          removeMediaFolder: true,
-          saveAttE: "nextToNoteS",
-          mediaRootDir: "_resources/${notename}",
-          pathInTags: "onlyRelative",
-        },
-      },
-      async (env) => {
-        const content = env.read("notes/doc.md");
-        env.files.delete("notes/doc.md");
-        env.setFile(".trash/123/notes/doc.md", content);
-        env.emitVault("create", ".trash/123/notes/doc.md");
-        env.emitVault("delete", "notes/doc.md", null);
-        await env.waitSettled();
-        await env.flushTimeouts();
-        assert.ok(env.exists("notes/_resources/doc/img.png") === false || env.trashCalls.length > 0);
-        assert.ok(env.trashCalls.includes("notes/_resources/doc"));
-        assert.equal(env.read(".trash/123/notes/doc.md"), content);
-        assert.ok(!env.exists(".trash/123/notes/doc.md/_resources/doc/img.png"));
-        assert.ok(!env.notices.some((n) => /renamed/i.test(n.message)));
-      }
-    );
-  });
-
   test("deactivate cancels pending debounce and stops further processing", async () => {
     await withEnv(
       {
@@ -1624,7 +1860,7 @@ describe("automatic processing and lifecycle events", () => {
   });
 });
 
-describe("file type detection and md5", () => {
+describe("file type detection", () => {
   test("uses content type for URL without extension and detects SVG", async () => {
     await withEnv(
       {
@@ -1638,28 +1874,8 @@ describe("file type detection and md5", () => {
         env.httpHandlers.set("https://cdn.example.com/photo", jpg("photo"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /\.svg(?:\|[^\]]*)?\]\]/);
-        assert.match(updated, /\.jpg(?:\|[^\]]*)?\]\]/);
-      }
-    );
-  });
-
-  test("md5 template matches Node crypto over sampled text", async () => {
-    const crypto = require("node:crypto");
-    const img = png("known");
-    const expected = crypto
-      .createHash("md5")
-      .update([img.slice(0, 15000), img.slice(Math.round(img.length / 2), Math.round(img.length / 2) + 15000), img.slice(Math.max(0, img.length - 15000))].map((x) => new TextDecoder("utf-8").decode(x)).join(","))
-      .digest("hex");
-    await withEnv(
-      {
-        activePath: "note.md",
-        files: { "note.md": "![a](https://cdn.example.com/a.png)" },
-      },
-      async (env) => {
-        env.httpHandlers.set("https://cdn.example.com/a.png", img);
-        await env.runCommand("localize-current");
-        assert.match(env.read("note.md"), new RegExp(expected + "_MD5\\.png"));
+        assert.match(updated, /!\[\[assets\/vector\.svg\|s\]\]/);
+        assert.match(updated, /!\[\[assets\/photo\.jpg\|j\]\]/);
       }
     );
   });
@@ -1678,7 +1894,7 @@ describe("edge cases", () => {
         env.httpHandlers.set("https://en.wikipedia.org/wiki/File:Test_(image).png", png("wiki"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /!\[wiki\]\(<_resources\/note\/[^>]+\.png> "A title"\)/);
+        assert.match(updated, /!\[wiki\]\(<assets\/File-Test_\(image\)\.png> "A title"\)/);
       }
     );
   });
@@ -1702,8 +1918,8 @@ describe("edge cases", () => {
         env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /cover: "!\[\[_resources\/note\/[^\]]+\.png(?:\|[^\]]*)?\]\]"/);
-        assert.match(updated, /hero: "!\[\[_resources\/note\/[^\]]+\.png(?:\|[^\]]*)?\]\]"/);
+        assert.match(updated, /cover: "!\[\[assets\/a\.png\|alt\]\]"/);
+        assert.match(updated, /hero: "!\[\[assets\/b\.png\|b\]\]"/);
         assert.ok(!updated.includes("https://"));
         const lines = updated.split("\n");
         assert.ok(lines[1].split('"').length === 3 || lines[1].split('"').length === 1, lines[1]);
@@ -1747,7 +1963,7 @@ describe("edge cases", () => {
         ]);
         await env.waitSettled();
         assert.equal(env.requests.length, 1);
-        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("_resources/note/"));
+        const stored = Array.from(env.files.keys()).filter((p) => p.startsWith("assets/"));
         assert.equal(stored.length, 1);
         assert.ok(!env.read("note.md").includes("https://"));
       }
@@ -1766,7 +1982,7 @@ describe("edge cases", () => {
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         await env.runCommand("localize-current");
-        assert.match(env.read("deep/folder/note.md"), /!\[\[[^\]/]+_MD5\.png\|a\]\]/);
+        assert.match(env.read("deep/folder/note.md"), /!\[\[a\.png\|a\]\]/);
       }
     );
     await withEnv(
@@ -1780,7 +1996,7 @@ describe("edge cases", () => {
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         await env.runCommand("localize-current");
-        assert.match(env.read("deep/folder/note.md"), /!\[\[_resources\/note\/[^\]]+\.png\|a\]\]/);
+        assert.match(env.read("deep/folder/note.md"), /!\[\[deep\/folder\/assets\/a\.png\|a\]\]/);
       }
     );
   });
@@ -1792,28 +2008,8 @@ describe("edge cases", () => {
       await env.runCommand("localize-current");
       const updated = env.read("note.md");
       assert.ok(updated.includes('data-src="https://lazy.example.com/x.png"'));
-      assert.ok(updated.includes('src="_resources/note/'));
+      assert.ok(updated.includes('src="assets/real.png"'));
     });
-  });
-
-  test("note rename/delete hooks are no-ops when removeMediaFolder is off", async () => {
-    await withEnv(
-      {
-        files: {
-          "notes/old.md": "![[_resources/old/img.png]]",
-          "notes/_resources/old/img.png": png("img"),
-        },
-        settings: { removeMediaFolder: false, saveAttE: "nextToNoteS", mediaRootDir: "_resources/${notename}", pathInTags: "onlyRelative" },
-      },
-      async (env) => {
-        env.vault.rename("notes/old.md", "notes/new.md");
-        env.emitVault("rename", "notes/new.md", "notes/old.md");
-        env.emitVault("delete", "notes/old.md", null);
-        await env.waitSettled();
-        assert.ok(env.exists("notes/_resources/old/img.png"));
-        assert.equal(env.trashCalls.length, 0);
-      }
-    );
   });
 
   test("schema keys cover all normalized defaults", () => {
