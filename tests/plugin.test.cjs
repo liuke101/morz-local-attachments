@@ -2223,6 +2223,450 @@ describe("edge cases", () => {
   });
 });
 
+describe("collect external attachments", () => {
+  test("default copy mode collects external references and preserves link syntax", async () => {
+    const pic = png("pic");
+    const embed = png("embed");
+    const html = png("html");
+    const doc = new TextEncoder().encode("%PDF-1.4 doc");
+    const wikiAttachment = new TextEncoder().encode("%PDF-1.4 wiki");
+    const linked = png("linked");
+    const local = png("local");
+    const fenced = png("fenced");
+    const note = [
+      "# A",
+      "",
+      "![alt](shared/pic.png)",
+      "![[shared/embed.png|300]]",
+      '<img src="shared/html.png" alt="H" width="50">',
+      "[doc](shared/doc.pdf)",
+      "See [[shared/note-attachment.pdf|the doc]]",
+      "[page](https://example.com/page)",
+      "[![linked](shared/thumb2.png)](https://example.com/post)",
+      "![inside](assets/local.png)",
+      "![missing](shared/missing.png)",
+      "`![code](shared/fenced.png)`",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": note,
+          "notes/assets/local.png": local,
+          "shared/pic.png": pic,
+          "shared/embed.png": embed,
+          "shared/html.png": html,
+          "shared/doc.pdf": doc,
+          "shared/note-attachment.pdf": wikiAttachment,
+          "shared/thumb2.png": linked,
+          "shared/fenced.png": fenced,
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        const updated = env.read("notes/a.md");
+        assert.equal(
+          updated,
+          [
+            "# A",
+            "",
+            "![alt](assets/pic.png)",
+            "![[assets/embed.png|300]]",
+            '<img src="assets/html.png" alt="H" width="50">',
+            "[doc](assets/doc.pdf)",
+            "See [[assets/note-attachment.pdf|the doc]]",
+            "[page](https://example.com/page)",
+            "[![linked](assets/thumb2.png)](https://example.com/post)",
+            "![inside](assets/local.png)",
+            "![missing](shared/missing.png)",
+            "`![code](shared/fenced.png)`",
+          ].join("\n")
+        );
+        const expected = {
+          "notes/assets/pic.png": pic,
+          "notes/assets/embed.png": embed,
+          "notes/assets/html.png": html,
+          "notes/assets/doc.pdf": doc,
+          "notes/assets/note-attachment.pdf": wikiAttachment,
+          "notes/assets/thumb2.png": linked,
+        };
+        for (const [target, bytes] of Object.entries(expected)) {
+          assert.ok(env.exists(target), "missing copied attachment " + target);
+          assert.deepEqual(
+            Array.from(env.files.get(target).bytes),
+            Array.from(bytes),
+            "bytes differ for " + target
+          );
+        }
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/local.png").bytes),
+          Array.from(local)
+        );
+        for (const source of [
+          "shared/pic.png",
+          "shared/embed.png",
+          "shared/html.png",
+          "shared/doc.pdf",
+          "shared/note-attachment.pdf",
+          "shared/thumb2.png",
+          "shared/fenced.png",
+        ]) {
+          assert.ok(env.exists(source), "copy mode must keep source " + source);
+        }
+        assert.ok(!env.exists("notes/assets/missing.png"));
+        assert.ok(!env.exists("notes/assets/fenced.png"));
+        assert.equal(env.requests.length, 0);
+        assert.equal(env.removeCalls.length, 0);
+        assert.ok(env.notices.some((n) => /processed/i.test(n.message)));
+      }
+    );
+  });
+
+  test("move mode carries attachments and rewrites links in other notes", async () => {
+    const moved = png("moved");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/b.md": '![b](../shared/pic.png "B title")',
+          "other/c.md": "![[shared/pic.png|200]]",
+          "other/unrelated.md": "# unrelated\nno attachments here",
+          "shared/pic.png": moved,
+        },
+        settings: { collectExternalAttachments: "move" },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(moved)
+        );
+        assert.ok(!env.exists("shared/pic.png"));
+        assert.ok(env.removeCalls.includes("shared/pic.png"));
+        assert.equal(env.read("notes/a.md"), "![pic](assets/pic.png)");
+        assert.equal(env.read("other/b.md"), '![b](../notes/assets/pic.png "B title")');
+        assert.equal(env.read("other/c.md"), "![[../notes/assets/pic.png|200]]");
+        assert.equal(env.read("other/unrelated.md"), "# unrelated\nno attachments here");
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("off mode leaves external references untouched", async () => {
+    const note = [
+      "![pic](shared/pic.png)",
+      "![[shared/embed.png|300]]",
+      "[doc](shared/doc.pdf)",
+    ].join("\n");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": note,
+          "shared/pic.png": png("pic"),
+          "shared/embed.png": png("embed"),
+          "shared/doc.pdf": new TextEncoder().encode("%PDF-1.4 doc"),
+        },
+        settings: { collectExternalAttachments: "off" },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.equal(env.read("notes/a.md"), note);
+        assert.ok(!env.exists("notes/assets/pic.png"));
+        assert.ok(!env.exists("notes/assets/embed.png"));
+        assert.ok(!env.exists("notes/assets/doc.pdf"));
+        assert.ok(env.exists("shared/pic.png"));
+        assert.equal(env.removeCalls.length, 0);
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("reuses identical targets and adds a numeric suffix for colliding targets", async () => {
+    const same = png("same");
+    const oldPhoto = png("old");
+    const newPhoto = png("new");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![same](shared/pic.png)\n![diff](shared/photo.png)",
+          "notes/assets/pic.png": same,
+          "notes/assets/photo.png": oldPhoto,
+          "shared/pic.png": same,
+          "shared/photo.png": newPhoto,
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.equal(
+          env.read("notes/a.md"),
+          "![same](assets/pic.png)\n![diff](<assets/photo (1).png>)"
+        );
+        assert.ok(!env.exists("notes/assets/pic (1).png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(same)
+        );
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/photo.png").bytes),
+          Array.from(oldPhoto)
+        );
+        assert.ok(env.exists("notes/assets/photo (1).png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/photo (1).png").bytes),
+          Array.from(newPhoto)
+        );
+        assert.ok(env.exists("shared/pic.png"));
+        assert.ok(env.exists("shared/photo.png"));
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("schema exposes collectExternalAttachments select with bilingual options", async () => {
+    await withEnv({}, async (env) => {
+      const field = env.schema.find((f) => f.key === "collectExternalAttachments");
+      assert.ok(field, "collectExternalAttachments schema field missing");
+      assert.equal(field.type, "select");
+      assert.equal(field.value, "copy");
+      assert.equal(field.group, "Processing");
+      assert.equal(
+        field.group,
+        env.schema.find((f) => f.key === "processFrontmatter").group
+      );
+      assert.deepEqual(field.options, [
+        ["off", "Do not collect"],
+        ["copy", "Copy"],
+        ["move", "Move"],
+      ]);
+      assert.match(field.label, /Collect attachments from other folders/i);
+      assert.ok(field.help && /copy/i.test(field.help) && /move/i.test(field.help));
+    });
+    const envZh = createEnv({ language: "zh" });
+    await envZh.activate();
+    try {
+      const field = envZh.schema.find((f) => f.key === "collectExternalAttachments");
+      assert.ok(field);
+      assert.equal(field.value, "copy");
+      assert.equal(field.group, "处理");
+      assert.deepEqual(field.options, [
+        ["off", "不收集"],
+        ["copy", "复制"],
+        ["move", "移动"],
+      ]);
+      assert.match(field.label, /收集其他文件夹中的附件/);
+      assert.ok(field.help && field.help.length > 0);
+      assert.deepEqual(envZh.i18nIssues, [], "all i18n calls must provide en and zh");
+    } finally {
+      envZh.deactivate();
+    }
+  });
+
+  test("frontmatter local references respect processFrontmatter", async () => {
+    const cover = png("cover");
+    const hero = png("hero");
+    const body = png("body");
+    const note = [
+      "---",
+      'cover: "![[shared/cover.png|200]]"',
+      "hero: ![alt](shared/hero.png)",
+      "---",
+      "![body](shared/body.png)",
+    ].join("\n");
+    const files = {
+      "notes/a.md": note,
+      "shared/cover.png": cover,
+      "shared/hero.png": hero,
+      "shared/body.png": body,
+    };
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: { ...files },
+        settings: { processFrontmatter: true },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/cover.png"));
+        assert.ok(env.exists("notes/assets/hero.png"));
+        assert.ok(env.exists("notes/assets/body.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/cover.png").bytes),
+          Array.from(cover)
+        );
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/hero.png").bytes),
+          Array.from(hero)
+        );
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/body.png").bytes),
+          Array.from(body)
+        );
+        const updated = env.read("notes/a.md");
+        assert.ok(updated.includes('cover: "![[assets/cover.png|200]]"'), updated);
+        assert.ok(updated.includes("hero: ![alt](assets/hero.png)"), updated);
+        assert.ok(updated.includes("![body](assets/body.png)"), updated);
+        assert.ok(env.exists("shared/cover.png"));
+        assert.ok(env.exists("shared/hero.png"));
+        assert.ok(env.exists("shared/body.png"));
+      }
+    );
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: { ...files },
+        settings: { processFrontmatter: false },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(!env.exists("notes/assets/cover.png"));
+        assert.ok(!env.exists("notes/assets/hero.png"));
+        assert.ok(env.exists("notes/assets/body.png"));
+        const updated = env.read("notes/a.md");
+        assert.ok(updated.includes('cover: "![[shared/cover.png|200]]"'), updated);
+        assert.ok(updated.includes("hero: ![alt](shared/hero.png)"), updated);
+        assert.ok(updated.includes("![body](assets/body.png)"), updated);
+      }
+    );
+  });
+
+  test("move mode keeps the source when another note is read-only", async () => {
+    const moved = png("readonly-move");
+    const readonlyNote = "![r](../shared/pic.png)";
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/readonly.md": { kind: "text", text: readonlyNote, readonly: true },
+          "shared/pic.png": moved,
+        },
+        settings: { collectExternalAttachments: "move" },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(moved)
+        );
+        assert.equal(env.read("notes/a.md"), "![pic](assets/pic.png)");
+        assert.equal(env.read("other/readonly.md"), readonlyNote);
+        assert.ok(env.exists("shared/pic.png"));
+        assert.deepEqual(env.removeCalls, []);
+      }
+    );
+  });
+
+  test("automatic processing does not collect external attachments", async () => {
+    const remote = png("remote");
+    const local = png("local");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![remote](https://cdn.example.com/r.png)\n![local](shared/pic.png)",
+          "shared/pic.png": local,
+        },
+        settings: { realTimeUpdate: true, collectExternalAttachments: "copy" },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/r.png", remote);
+        env.emitActiveChange(
+          [{ from: 0, to: 0, insert: "![remote](https://cdn.example.com/r.png)" }],
+          "user"
+        );
+        await env.flushDebounced();
+        const updated = env.read("notes/a.md");
+        assert.equal(
+          updated,
+          "![remote](assets/r.png)\n![local](shared/pic.png)"
+        );
+        assert.ok(env.exists("notes/assets/r.png"));
+        assert.ok(!env.exists("notes/assets/pic.png"));
+        assert.ok(env.exists("shared/pic.png"));
+        assert.equal(env.requests.length, 1);
+      }
+    );
+  });
+
+  test("localize-all and file tree menu collect and count attachments", async () => {
+    const all = png("all");
+    await withEnv(
+      {
+        files: {
+          "notes/a.md": "![a](shared/pic.png)",
+          "shared/pic.png": all,
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-all");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(all)
+        );
+        assert.equal(env.read("notes/a.md"), "![a](assets/pic.png)");
+        assert.ok(
+          env.notices.some((n) =>
+            /Processed 1 note\(s\), localized 1 attachment/.test(n.message)
+          ),
+          JSON.stringify(env.notices)
+        );
+      }
+    );
+    const menuBytes = png("menu");
+    await withEnv(
+      {
+        files: {
+          "notes/a.md": "![a](shared/pic.png)",
+          "shared/pic.png": menuBytes,
+        },
+      },
+      async (env) => {
+        await env.fileTreeMenus[0].run({ kind: "file", path: "notes/a.md" });
+        await env.waitSettled();
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(menuBytes)
+        );
+        assert.equal(env.read("notes/a.md"), "![a](assets/pic.png)");
+      }
+    );
+  });
+
+  test("single-target cursor download does not collect other local attachments", async () => {
+    const remote = png("remote");
+    const note = "![r](https://cdn.example.com/r.png)\n![l](shared/pic.png)";
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": note,
+          "shared/pic.png": png("local"),
+        },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/r.png", remote);
+        const pos = note.indexOf("https://cdn.example.com/r.png");
+        const menu = env.menus[0];
+        assert.equal(menu.enabled(pos), true);
+        await menu.run(pos);
+        await env.waitSettled();
+        const updated = env.read("notes/a.md");
+        assert.match(updated, /!\[r\]\(assets\/r\.png\)/);
+        assert.ok(updated.includes("![l](shared/pic.png)"));
+        assert.ok(!env.exists("notes/assets/pic.png"));
+        assert.ok(env.exists("shared/pic.png"));
+      }
+    );
+  });
+});
+
 describe("static contract checks", () => {
   test("main.js has no forbidden host internals or module imports", () => {
     const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "main.js"), "utf8");
