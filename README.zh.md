@@ -26,7 +26,6 @@ morz-local-attachments/
 - 下载笔记中引用的远程图片、音频、视频、PDF、压缩包等媒体，并把链接改写为本地附件。
 - 支持 Markdown 图片、带链接的图片、wiki 远程嵌入 `![[https://...]]`、原始 HTML `<img src="...">`、`data:` Base64 URL 和 YAML frontmatter 中的图片值。
 - 提取正文中的内联 `<svg>...</svg>` 块为 `.svg` 附件并嵌入。
-- 可选“将 HTML 转换为 Markdown”：通过 `ctx.markdown.toMarkdown` 逐行转换 HTML 后再处理附件。
 - 新附件的文件夹和文件名遵循 Morz 的“图片与附件”设置，并支持 frontmatter 图片目录字段覆盖。
 - 直连下载内容按原始字节保存，不做压缩或重新编码；通过跨域中转下载的图片可能被中转服务重新编码。
 - 目标文件名和内容都相同时复用已有附件。名称冲突时添加数字后缀。
@@ -64,11 +63,9 @@ morz-local-attachments/
 | 处理 Canvas 文件 | 开 | 工作区列表中可见 `.canvas` 文件时也本地化其中媒体链接。 |
 | 处理 frontmatter 中的图片 | 开 | 处理 YAML frontmatter 的嵌入、裸媒体 URL、列表 URL 和 Markdown 图片。 |
 | 收集其他文件夹中的附件 | 复制 | `off`（不收集）、`copy`（复制，保留原文件）或 `move`（移动，删除原文件并更新其他笔记中的链接）。适用于手动和自动本地化笔记。 |
-| 将 HTML 转换为 Markdown | 关 | 处理附件前先转换 HTML 行。 |
 | 保留链接标题与尺寸 | 开 | 保留替代文本、wiki 尺寸后缀和 Markdown 标题。 |
 | frontmatter 中使用纯路径 | 关 | 在 YAML 中写纯路径而不是 `![[嵌入]]`。 |
 | 保存来源 URL | 不保存 | `none`、`link`（下方 `[Source](url)`）、`text`（下方 URL）或 `caption`（作为标题）。 |
-| 使用 Markdown 链接而非 wiki 嵌入 | 开 | 生成 `![alt](路径)` 而非 `![[路径]]`。仅当路径包含空格或括号时使用尖括号。 |
 | 链接中路径的写法 | 相对路径 | 绝对路径（`fullDirPath`）、相对路径（`onlyRelative`）或仅文件名（`baseFileName`）。 |
 | 包含的文件类型 | `md|canvas` | 用竖线分隔的扩展名。 |
 | 排除的文件夹 | 空 | 每行一个工作区文件夹路径。自动处理会跳过。 |
@@ -130,7 +127,7 @@ Morz 原生 SDK 不提供 Node/Electron、任意磁盘路径访问或 Obsidian �
 - `file:///...` 链接会被跳过，因为原生插件无法读取任意本地磁盘路径。支持远程 `http(s)` 和 `data:` URL。
 - 移除插件自带的文件夹和命名设置。新附件遵循 Morz 的“图片与附件”设置，包括 frontmatter 图片目录字段。`data-uri` 插入模式回退到 `./assets`，因为插件会把文件写入工作区。
 - SDK 不暴露 Morz 的图片文件夹和命名设置。插件读取 `window.morzApp.prefs`，再回退到 `localStorage["morz.preferences"]`，两者都不可用时使用 Morz 默认值。
-- SDK 不暴露宿主的全局“使用 Markdown 链接”配置。插件默认沿用 Morz 的 Markdown 链接样式，生成 `![alt](路径)`，仅当路径包含空格或括号时使用尖括号。需要 wiki 嵌入（`![[路径]]`）时关闭“使用 Markdown 链接而非 wiki 嵌入”。
+- SDK 不暴露宿主的全局“使用 Markdown 链接”配置。插件始终生成 Markdown 链接 `![alt](路径)`，仅当路径包含空格或括号时使用尖括号。
 - 右键菜单使用 `ctx.ui.menu`，因此位于编辑器右键的“插件”子菜单中，不再改写全局菜单原型。
 - 自动处理改为响应 `ctx.active.onChange`（用户编辑）、`ctx.vault` 创建/修改事件与防抖队列，不再使用粘贴钩子和轮询队列。
 - 省略了 Obsidian 专属的“禁用额外命令”、“处理所有新附件”（从 Obsidian 默认附件文件夹搬移）和“不创建 Obsidian 附件文件夹”。

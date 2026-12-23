@@ -20,14 +20,12 @@ const DEFAULT_SETTINGS = Object.freeze({
   useCaptions: true,
   plainFmPaths: false,
   saveSourceUrl: "none",
-  convertHtmlToMd: false,
   tryCount: 2,
   corsProxy: "https://images.weserv.nl/?url={url}",
   filesizeLimit: 0,
   ignoredExt: "cnt|php|htm|html",
   downUnknown: false,
   ExcludedFoldersList: "",
-  useMarkdownLinkFormat: true,
   pathInTags: "onlyRelative",
   removeOrphansCompl: false,
   processCanvas: true,
@@ -88,14 +86,12 @@ function normalizeSettings(raw) {
     useCaptions: bool("useCaptions"),
     plainFmPaths: bool("plainFmPaths"),
     saveSourceUrl: oneOf("saveSourceUrl", SAVE_SOURCE_URL_VALUES),
-    convertHtmlToMd: bool("convertHtmlToMd"),
     tryCount: int("tryCount", 1, 6),
     corsProxy: str("corsProxy"),
     filesizeLimit: Math.max(0, Number.isFinite(Number(src.filesizeLimit)) ? Math.trunc(Number(src.filesizeLimit)) : DEFAULT_SETTINGS.filesizeLimit),
     ignoredExt: str("ignoredExt"),
     downUnknown: bool("downUnknown"),
     ExcludedFoldersList: str("ExcludedFoldersList"),
-    useMarkdownLinkFormat: bool("useMarkdownLinkFormat"),
     pathInTags: oneOf("pathInTags", PATH_IN_TAGS_VALUES),
     removeOrphansCompl: bool("removeOrphansCompl"),
     processCanvas: bool("processCanvas"),
@@ -769,16 +765,6 @@ function buildImageTag(opts) {
 
   if (isFmValue && opts.plainFmPaths) {
     imageTag = opts.pathWiki;
-  } else if (!opts.useMd) {
-    if (!opts.useCaptions) {
-      caption = "";
-    } else if (opts.attSize) {
-      caption = "|" + opts.attSize;
-    } else {
-      if (!caption) caption = opts.anchor || "";
-      caption = caption.length ? "|" + caption : "";
-    }
-    imageTag = `![[${opts.pathWiki}${caption}]]`;
   } else {
     if (!opts.useCaptions || !caption.length) {
       caption = "";
@@ -1545,26 +1531,6 @@ function getFrontmatterSource(fmPart) {
   return match[1].trim().replace(/^['"](.*)['"]$/, "$1").trim();
 }
 
-function convertHtmlLines(text, toMarkdown) {
-  return String(text)
-    .split("\n")
-    .map((line) => {
-      if (
-        /<[a-z][\s\S]*>/i.test(line) &&
-        !line.includes("<svg") &&
-        !line.includes("</svg>")
-      ) {
-        try {
-          return toMarkdown(line, { article: false });
-        } catch (_error) {
-          return line;
-        }
-      }
-      return line;
-    })
-    .join("\n");
-}
-
 function extractSvgBlocks(text) {
   const source = String(text);
   const codeRanges = computeCodeRanges(source);
@@ -2310,7 +2276,6 @@ function createResult() {
     failed: 0,
     failures: [],
     changed: false,
-    htmlConverted: false,
     svgs: 0,
     readOnly: false,
     writtenPaths: new Set(),
@@ -2440,7 +2405,6 @@ async function resolveRemoteMatch(rc, match) {
     keypart: match.keypart,
     q1: match.q1,
     q2: match.q2,
-    useMd: rc.settings.useMarkdownLinkFormat,
     useCaptions: rc.settings.useCaptions,
     plainFmPaths: rc.settings.plainFmPaths,
     sourceUrl: match.sourceUrl,
@@ -2477,7 +2441,6 @@ async function externalizeSvgBlocks(rc, bodyPart) {
       anchor: "",
       caption: "",
       attSize: "",
-      useMd: rc.settings.useMarkdownLinkFormat,
       useCaptions: rc.settings.useCaptions,
       plainFmPaths: false,
       sourceUrl: "",
@@ -2504,24 +2467,6 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
   const now = new Date();
   const hostPrefs = readHostPrefs();
   const mediaDir = resolveAttachmentFolder(hostPrefs, notePath, fmPart, now);
-
-  let htmlConverted = false;
-  if (
-    !isCanvas &&
-    !opts.singleTarget &&
-    settings.convertHtmlToMd &&
-    ctx.markdown &&
-    typeof ctx.markdown.toMarkdown === "function"
-  ) {
-    const converted = convertHtmlLines(bodyPart, (line) =>
-      ctx.markdown.toMarkdown(line, { article: false })
-    );
-    if (converted !== bodyPart) {
-      bodyPart = converted;
-      htmlConverted = true;
-      result.htmlConverted = true;
-    }
-  }
 
   const collectMode =
     !opts.singleTarget && settings.collectExternalAttachments !== "off"
@@ -2656,7 +2601,6 @@ function mightContainMedia(content, settings) {
   const text = String(content || "");
   if (/https?:\/\//i.test(text)) return true;
   if (/data:[^)\s"'<>]*,/i.test(text)) return true;
-  if (settings.convertHtmlToMd && /<img\b/i.test(text)) return true;
   if (/<svg[\s>][\s\S]*?<\/svg>/i.test(text)) return true;
   if (settings.collectExternalAttachments !== "off") {
     const bodyMatches = scanBodyMedia(text);
@@ -2804,18 +2748,6 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.collectExternalAttachments,
     },
     {
-      key: "convertHtmlToMd",
-      type: "boolean",
-      group: groupProcessing,
-      label: t("settings.convertHtmlToMd.label", "Convert HTML to Markdown", "将 HTML 转换为 Markdown"),
-      help: t(
-        "settings.convertHtmlToMd.help",
-        "Convert HTML lines to Markdown before processing attachments, then localize them as usual. A notification is shown when conversion occurs.",
-        "在处理附件前将含 HTML 的行转换为 Markdown，然后照常本地化。发生转换时会显示通知。"
-      ),
-      value: DEFAULT_SETTINGS.convertHtmlToMd,
-    },
-    {
       key: "useCaptions",
       type: "boolean",
       group: groupLinks,
@@ -2856,22 +2788,6 @@ function buildSettingsSchema(t) {
         "处理后保留原始 URL。“图片下方链接”会在标签下方添加 [Source](url) 行。"
       ),
       value: DEFAULT_SETTINGS.saveSourceUrl,
-    },
-    {
-      key: "useMarkdownLinkFormat",
-      type: "boolean",
-      group: groupLinks,
-      label: t(
-        "settings.useMarkdownLinkFormat.label",
-        "Use Markdown links instead of wiki embeds",
-        "使用 Markdown 链接而非 wiki 嵌入"
-      ),
-      help: t(
-        "settings.useMarkdownLinkFormat.help",
-        "Generate ![alt](path) instead of ![[path]]. Angle brackets are added only when the path contains spaces or parentheses.",
-        "生成 ![alt](路径) 而非 ![[路径]]。仅当路径包含空格或括号时使用尖括号。"
-      ),
-      value: DEFAULT_SETTINGS.useMarkdownLinkFormat,
     },
     {
       key: "pathInTags",
@@ -3186,8 +3102,7 @@ module.exports = {
         result.changed ||
         result.downloaded > 0 ||
         result.collected > 0 ||
-        result.svgs > 0 ||
-        result.htmlConverted
+        result.svgs > 0
       );
     }
 

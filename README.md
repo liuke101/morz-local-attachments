@@ -28,7 +28,6 @@ Requires Morz core `0.3.21+`.
 - Downloads remote images, audio, video, PDFs, archives, and other media referenced in notes and rewrites the links to local attachments.
 - Supports Markdown images, linked images, wiki embeds (`![[https://...]]`), raw HTML `<img src="...">`, `data:` base64 URLs, and YAML frontmatter values.
 - Extracts inline `<svg>...</svg>` blocks to `.svg` attachments and embeds them.
-- Converts HTML lines to Markdown first (`ctx.markdown.toMarkdown`) when **Convert HTML to Markdown** is enabled.
 - Uses Morz's Images and attachments settings for the attachment folder and new file names, including frontmatter folder overrides.
 - Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
@@ -66,11 +65,9 @@ Note-localizing actions (the commands above, the ribbon button, the file tree me
 | Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |
 | Process images in frontmatter | on | Localize YAML frontmatter embeds, bare media URLs, list URLs, and Markdown images. |
 | Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual and automatic note localization. |
-| Convert HTML to Markdown | off | Convert HTML lines before localizing attachments. |
 | Preserve link captions and sizes | on | Keep alt text, wiki size suffixes, and Markdown titles. |
 | Plain paths in frontmatter | off | Write plain paths in YAML instead of `![[embed]]` values. |
 | Save source URL | Do not save | `none`, `link` (`[Source](url)` below), `text` (URL below), or `caption`. |
-| Use Markdown links instead of wiki embeds | on | Generate `![alt](path)` instead of `![[path]]`. Angle brackets are added only when the path contains spaces or parentheses. |
 | How to write paths in links | Relative path | Absolute path (`fullDirPath`), Relative path (`onlyRelative`), or Filename only (`baseFileName`). |
 | Include file types | `md|canvas` | Pipe-separated extensions. |
 | Excluded folders | empty | One workspace folder path per line. Skipped by automatic processing. |
@@ -132,7 +129,7 @@ The Morz native SDK does not provide Node/Electron, arbitrary disk access, or Ob
 - `file:///...` links are skipped because a native Morz plugin cannot read arbitrary disk paths. Remote `http(s)` and `data:` URLs are supported.
 - Plugin-specific folder and naming settings are removed. New attachments follow Morz's Images and attachments settings, including the frontmatter folder field. The `data-uri` insert mode falls back to `./assets` because the plugin saves files.
 - The SDK does not expose Morz's image folder or naming preferences. The plugin reads `window.morzApp.prefs`, falls back to `localStorage["morz.preferences"]`, then uses Morz's defaults.
-- Obsidian's global "Use Markdown links" config is not exposed by the SDK. The plugin follows Morz's Markdown link style by default and generates `![alt](path)`, adding angle brackets only when the path contains spaces or parentheses. Turn off **Use Markdown links instead of wiki embeds** to switch to wiki embeds (`![[path]]`).
+- Obsidian's global "Use Markdown links" config is not exposed by the SDK. The plugin always generates Markdown links `![alt](path)`, adding angle brackets only when the path contains spaces or parentheses.
 - Context menu integration uses `ctx.ui.menu` and therefore lives in the editor menu's **Plugins** submenu instead of patching a global menu prototype.
 - Automatic processing reacts to `ctx.active.onChange` (user edits), `ctx.vault` create and modify events, and debounced processing instead of a paste event and interval queue.
 - Obsidian's "Disable additional commands", "Process all new attachments" (moving files out of Obsidian's default attachment folder), and "Do not create Obsidian folder" options are omitted.

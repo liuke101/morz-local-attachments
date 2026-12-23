@@ -734,6 +734,8 @@ describe("plugin surface", () => {
         "FileNameTemplate",
         "DateFormat",
         "removeMediaFolder",
+        "convertHtmlToMd",
+        "useMarkdownLinkFormat",
       ]) {
         assert.ok(!keys.includes(key), "unexpected schema key " + key);
       }
@@ -746,7 +748,6 @@ describe("plugin surface", () => {
         ["onlyRelative", "Relative path"],
         ["baseFileName", "Filename only"],
       ]);
-      assert.equal(env.schema.find((f) => f.key === "useMarkdownLinkFormat").value, true);
       assert.equal(env.schema.find((f) => f.key === "realTimeUpdate").value, false);
       env.setLanguage("zh");
       const env2 = createEnv({ language: "zh" });
@@ -859,7 +860,6 @@ describe("localize current note", () => {
         activePath: "dir/note.md",
         files: { "dir/note.md": note },
         settings: {
-          useMarkdownLinkFormat: true,
           pathInTags: "onlyRelative",
           saveSourceUrl: "caption",
         },
@@ -892,7 +892,7 @@ describe("localize current note", () => {
     });
   });
 
-  test("uses wiki embeds when Markdown link format is disabled", async () => {
+  test("ignores legacy useMarkdownLinkFormat=false and always emits Markdown links", async () => {
     const note = "![alt](https://cdn.example.com/x.png)";
     await withEnv(
       {
@@ -903,7 +903,9 @@ describe("localize current note", () => {
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/x.png", png("x"));
         await env.runCommand("localize-current");
-        assert.equal(env.read("note.md"), "![[assets/x.png|alt]]");
+        const updated = env.read("note.md");
+        assert.equal(updated, "![alt](assets/x.png)");
+        assert.ok(!updated.includes("![["));
       }
     );
   });
@@ -1246,7 +1248,7 @@ describe("SVG, HTML and canvas", () => {
     });
   });
 
-  test("converts HTML lines to Markdown before localizing when enabled", async () => {
+  test("ignores legacy convertHtmlToMd setting and leaves HTML lines untouched", async () => {
     const note = '<p>Hello</p>\n<img src="https://cdn.example.com/a.png" alt="A">\n';
     await withEnv(
       {
@@ -1258,13 +1260,14 @@ describe("SVG, HTML and canvas", () => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.ok(!updated.includes("<img"));
-        assert.match(updated, /!\[A\]\(assets\/a\.png\)/);
+        assert.ok(updated.includes("<p>Hello</p>"));
+        assert.ok(updated.includes('<img src="assets/a.png" alt="A">'));
+        assert.ok(!updated.includes("![A]"));
       }
     );
   });
 
-  test("rewrites raw HTML img src even without Markdown conversion", async () => {
+  test("rewrites raw HTML img src", async () => {
     const note = '<img src="https://cdn.example.com/a.png" alt="A" width="100">';
     await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
       env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
@@ -2017,7 +2020,7 @@ describe("edge cases", () => {
       {
         activePath: "note.md",
         files: { "note.md": note },
-        settings: { useMarkdownLinkFormat: true, useCaptions: true },
+        settings: { useCaptions: true },
       },
       async (env) => {
         env.httpHandlers.set("https://en.wikipedia.org/wiki/File:Test_(image).png", png("wiki"));
@@ -2057,23 +2060,21 @@ describe("edge cases", () => {
     );
   });
 
-  test("useCaptions=false drops alt and size aliases", async () => {
+  test("useCaptions=false drops Markdown titles and wiki sizes", async () => {
     await withEnv(
       {
         activePath: "note.md",
         files: {
-          "note.md": "![alt](https://cdn.example.com/a.png)\n![[https://cdn.example.com/b.png|300]]",
+          "note.md": '![alt](https://cdn.example.com/a.png "Title")\n![[https://cdn.example.com/b.png|300]]',
         },
-        settings: { useCaptions: false, useMarkdownLinkFormat: false },
+        settings: { useCaptions: false },
       },
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.ok(!updated.includes("|alt"));
-        assert.ok(!updated.includes("|300"));
-        assert.equal((updated.match(/!\[\[.*?\]\]/g) || []).length, 2);
+        assert.equal(updated, "![alt](assets/a.png)\n![](assets/b.png)");
       }
     );
   });
