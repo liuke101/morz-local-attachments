@@ -704,6 +704,7 @@ describe("plugin surface", () => {
         "localize-all",
         "localize-at-cursor",
         "remove-orphans-note-folder",
+        "remove-orphans-all-note-folders",
         "remove-orphans-folder",
         "convert-selection-to-uri",
         "convert-selection-to-md",
@@ -1879,6 +1880,52 @@ describe("orphan cleanup", () => {
         assert.ok(env.exists("assets/doc.pdf"));
         assert.ok(env.exists("assets/card.png"));
         assert.ok(!env.exists("assets/orphan.png"));
+      }
+    );
+  });
+
+  test("removes orphans across all notes' attachment folders and keeps references", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/one.md": "![keep](assets/keep-one.png)\n![[keep-noext]]\n",
+          "notes/board.canvas": JSON.stringify({
+            nodes: [{ type: "file", file: "assets/canvas.png" }],
+          }),
+          "notes/two.md":
+            "---\ntypora-copy-images-to: ./clips\n---\n![keep](clips/keep-two.png)\n",
+          "other/three.md": "plain note\n",
+          "notes/assets/keep-one.png": png("keep-one"),
+          "notes/assets/keep-noext.png": png("keep-noext"),
+          "notes/assets/canvas.png": png("canvas"),
+          "notes/assets/orphan-one.png": png("orphan-one"),
+          "notes/clips/keep-two.png": png("keep-two"),
+          "notes/clips/orphan-two.png": png("orphan-two"),
+          "other/assets/orphan-three.png": png("orphan-three"),
+          "unrelated/orphan.png": png("orphan"),
+        },
+      },
+      async (env) => {
+        await env.runCommand("remove-orphans-all-note-folders");
+        assert.equal(env.confirms.length, 1);
+        assert.match(env.confirms[0].message, /3 orphan file/);
+        assert.match(env.confirms[0].message, /3 attachment folder/);
+        assert.deepEqual(
+          [...env.trashCalls].sort(),
+          [
+            "notes/assets/orphan-one.png",
+            "notes/clips/orphan-two.png",
+            "other/assets/orphan-three.png",
+          ]
+        );
+        assert.ok(env.exists("notes/assets/keep-one.png"));
+        assert.ok(env.exists("notes/assets/keep-noext.png"));
+        assert.ok(env.exists("notes/assets/canvas.png"));
+        assert.ok(env.exists("notes/clips/keep-two.png"));
+        assert.ok(env.exists("unrelated/orphan.png"));
+        assert.ok(!env.exists("notes/assets/orphan-one.png"));
+        assert.ok(!env.exists("notes/clips/orphan-two.png"));
+        assert.ok(!env.exists("other/assets/orphan-three.png"));
       }
     );
   });
