@@ -33,7 +33,7 @@ Requires Morz core `0.3.21+`.
 - Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
 - Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries. Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
-- Removes orphaned attachments in the folder resolved from Morz's Images and attachments settings or in a chosen workspace folder after confirmation. A file is orphaned when no note or canvas references it. Files move to the trash by default.
+- Removes orphaned attachments in the current note's folder, in every note's folder, or in a chosen workspace folder after confirmation. Note folders follow Morz's Images and attachments settings. A file is orphaned when no note or canvas references it. Files move to the trash by default.
 - File tree menu: **Localize attachments for this note**.
 - Editor context menu under **Plugins**: **Download this media file**, which downloads only the remote media link at the clicked position.
 
@@ -47,6 +47,7 @@ All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and 
 | Localize attachments for all notes | Confirm, then process every matching Markdown note and `.canvas` file when listed and enabled. |
 | Download remote media link at cursor | Download only the remote media link at or near the cursor. |
 | Remove orphaned attachments in this note's folder | Remove files in the folder resolved from Morz's Images and attachments settings. A file is an orphan when no note or canvas references it. |
+| Remove orphaned attachments in all notes' folders | Resolve the attachment folder of every note from Morz's Images and attachments settings. Remove files that no note or canvas references after confirmation. |
 | Remove orphaned attachments in a folder... | Ask for a workspace folder, scan all notes and canvases, then confirm removal of unreferenced files. The input defaults to the active note's folder. |
 | Convert selection to URI | Replace the selection with `encObsURI`-encoded text. |
 | Convert selection from HTML to Markdown | Convert the selection with `ctx.markdown.toMarkdown` and replace it. |

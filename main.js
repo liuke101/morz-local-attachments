@@ -1647,11 +1647,13 @@ function collectReferencesFromContent(content, isCanvas, fmPart) {
 function isAttachmentReferenced(attachmentPath, refs) {
   const norm = cleanRelPath(attachmentPath);
   const base = basename(norm);
+  const baseStem = stem(norm).toLowerCase();
   return (
     refs.has(norm) ||
     refs.has(norm.toLowerCase()) ||
     refs.has(base) ||
-    refs.has(base.toLowerCase())
+    refs.has(base.toLowerCase()) ||
+    (baseStem.length > 0 && refs.has(baseStem))
   );
 }
 
@@ -3071,7 +3073,7 @@ module.exports = {
           );
           return;
         }
-        const refs = await collectAllReferences();
+        const { refs } = await scanVault();
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
         );
@@ -3102,11 +3104,14 @@ module.exports = {
       }
     }
 
-    async function collectAllReferences() {
+    async function scanVault(options = {}) {
       const refs = new Set();
+      const folders = new Set();
       const addFrom = (source) => {
         source.forEach((value) => refs.add(value));
       };
+      const hostPrefs = readHostPrefs();
+      const now = new Date();
       const list = await ctx.vault.list();
       for (let i = 0; i < list.length; i++) {
         const path = list[i].path;
@@ -3115,19 +3120,23 @@ module.exports = {
           const content = await ctx.vault.read(path);
           const fmPart = splitFrontmatter(content)[0];
           addFrom(collectReferencesFromContent(content, false, fmPart));
+          folders.add(resolveAttachmentFolder(hostPrefs, path, fmPart, now));
         } catch (error) {
           debugLog("Cannot scan references in", path, error);
         }
       }
       if (settings.processCanvas) {
         try {
-          const attachments = await ctx.vault.attachments();
+          const attachments = Array.isArray(options.attachments)
+            ? options.attachments
+            : await ctx.vault.attachments();
           for (let i = 0; i < attachments.length; i++) {
             const path = attachments[i].path;
             if (!isCanvasPath(path)) continue;
             try {
               const content = await ctx.vault.read(path);
               addFrom(collectReferencesFromContent(content, true, ""));
+              folders.add(resolveAttachmentFolder(hostPrefs, path, "", now));
             } catch (error) {
               debugLog("Cannot scan references in canvas", path, error);
             }
@@ -3136,7 +3145,87 @@ module.exports = {
           debugLog("attachments() failed while scanning canvases:", error);
         }
       }
-      return refs;
+      return { refs, folders };
+    }
+
+    async function removeOrphansFromAllNoteFolders() {
+      try {
+        if (!settings.removeOrphansCompl && typeof ctx.vault.trash !== "function") {
+          notice(
+            t(
+              "notice.trashNotAvailableForOrphans",
+              "This host cannot move files to the trash. Enable 'Remove files completely' first.",
+              "当前宿主无法将文件移至回收站。请先启用“彻底删除文件”。"
+            ),
+            { kind: "error" }
+          );
+          return;
+        }
+        if (settings.showNotifications) {
+          notice(
+            t(
+              "orphan.searching",
+              "Searching for orphaned attachments...",
+              "正在搜索孤立附件…"
+            ),
+            { kind: "info" }
+          );
+        }
+        const attachments = await ctx.vault.attachments();
+        const { refs, folders } = await scanVault({ attachments });
+        if (folders.size === 0) {
+          notice(
+            t("notice.noNotes", "No matching notes found.", "未找到匹配的笔记。"),
+            { kind: "info" }
+          );
+          return;
+        }
+        const candidates = attachments.filter(
+          (file) =>
+            folders.has(dirname(file.path)) &&
+            !isMarkdownPath(file.path) &&
+            !isCanvasPath(file.path)
+        );
+        if (candidates.length === 0) {
+          notice(
+            t(
+              "notice.noteFoldersEmpty",
+              "The attachment folders of all notes do not exist or have no files.",
+              "所有笔记的附件文件夹都不存在或没有文件。"
+            ),
+            { kind: "warning" }
+          );
+          return;
+        }
+        const orphans = candidates.filter(
+          (file) => !isAttachmentReferenced(file.path, refs)
+        );
+        if (orphans.length === 0) {
+          notice(
+            t("notice.noOrphans", "No orphaned files found!", "未找到孤立附件！"),
+            { kind: "info" }
+          );
+          return;
+        }
+        const folderCount = new Set(candidates.map((file) => dirname(file.path))).size;
+        const ok = await ctx.ui.confirm({
+          title: t("orphan.confirm.title", "Remove orphaned attachments", "移除孤立附件"),
+          message: tf(
+            "orphan.confirm.messageAllNotes",
+            "Remove {n} orphan file(s) from the {m} attachment folder(s) of all notes?",
+            "要从所有笔记的 {m} 个附件文件夹中移除 {n} 个孤立文件吗？",
+            { n: orphans.length, m: folderCount }
+          ),
+          confirmLabel: t("orphan.confirm.remove", "Remove", "移除"),
+          cancelLabel: t("common.cancel", "Cancel", "取消"),
+          danger: true,
+        });
+        if (!ok) return;
+        const removal = await deleteOrphanFiles(orphans.map((file) => file.path));
+        reportOrphanRemoval(removal, orphans.length);
+      } catch (error) {
+        reportError(error);
+      }
     }
 
     async function removeOrphansInFolder() {
@@ -3227,7 +3316,7 @@ module.exports = {
             { kind: "info" }
           );
         }
-        const refs = await collectAllReferences();
+        const { refs } = await scanVault();
         const orphans = candidates.filter(
           (file) => !isAttachmentReferenced(file.path, refs)
         );
@@ -3459,6 +3548,16 @@ module.exports = {
         "移除当前笔记附件文件夹中的孤立附件"
       ),
       run: removeOrphansFromNoteFolder,
+    });
+
+    ctx.ui.command({
+      id: "remove-orphans-all-note-folders",
+      name: t(
+        "command.removeOrphansAllNotes",
+        "Remove orphaned attachments in all notes' folders",
+        "移除所有笔记附件文件夹中的孤立附件"
+      ),
+      run: removeOrphansFromAllNoteFolders,
     });
 
     ctx.ui.command({
