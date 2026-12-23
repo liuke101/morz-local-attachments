@@ -61,7 +61,6 @@ Note-localizing actions (the commands above, the ribbon button, the file tree me
 | Context menu: download single file | on | Adds **Download this media file** to the Plugins submenu of the editor context menu. |
 | Automatic processing | off | Process notes on create, modify, and pasted or typed media and local attachment links. |
 | Automatic processing delay (seconds) | `1` | Debounce interval for automatic processing. |
-| Process new notes automatically | on | Process newly created or synced notes. |
 | Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |
 | Process images in frontmatter | on | Localize YAML frontmatter embeds, bare media URLs, list URLs, and Markdown images. |
 | Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual and automatic note localization. |

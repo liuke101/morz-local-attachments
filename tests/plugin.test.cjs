@@ -736,6 +736,7 @@ describe("plugin surface", () => {
         "removeMediaFolder",
         "convertHtmlToMd",
         "useMarkdownLinkFormat",
+        "processCreated",
       ]) {
         assert.ok(!keys.includes(key), "unexpected schema key " + key);
       }
@@ -1943,11 +1944,11 @@ describe("automatic processing and lifecycle events", () => {
     );
   });
 
-  test("processes new note on create when processCreated is enabled", async () => {
+  test("processes new note on create with automatic processing enabled", async () => {
     await withEnv(
       {
         files: {},
-        settings: { realTimeUpdate: true, processCreated: true },
+        settings: { realTimeUpdate: true, processCreated: false },
       },
       async (env) => {
         env.write("new.md", "![a](https://cdn.example.com/a.png)");

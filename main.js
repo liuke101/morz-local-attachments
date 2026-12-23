@@ -14,7 +14,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   contextMenuDownload: true,
   realTimeUpdate: false,
   realTimeUpdateInterval: 1,
-  processCreated: true,
   processFrontmatter: true,
   collectExternalAttachments: "copy",
   useCaptions: true,
@@ -80,7 +79,6 @@ function normalizeSettings(raw) {
     contextMenuDownload: bool("contextMenuDownload"),
     realTimeUpdate: bool("realTimeUpdate"),
     realTimeUpdateInterval: int("realTimeUpdateInterval", 1, 3600),
-    processCreated: bool("processCreated"),
     processFrontmatter: bool("processFrontmatter"),
     collectExternalAttachments: oneOf("collectExternalAttachments", COLLECT_EXTERNAL_VALUES),
     useCaptions: bool("useCaptions"),
@@ -2683,22 +2681,6 @@ function buildSettingsSchema(t) {
       value: DEFAULT_SETTINGS.realTimeUpdateInterval,
     },
     {
-      key: "processCreated",
-      type: "boolean",
-      group: groupProcessing,
-      label: t(
-        "settings.processCreated.label",
-        "Process new notes automatically",
-        "自动处理新建笔记"
-      ),
-      help: t(
-        "settings.processCreated.help",
-        "Process newly created or synced notes as soon as they appear.",
-        "新建或同步出现的新笔记会立即处理。"
-      ),
-      value: DEFAULT_SETTINGS.processCreated,
-    },
-    {
       key: "processCanvas",
       type: "boolean",
       group: groupProcessing,
@@ -4016,7 +3998,7 @@ module.exports = {
 
     ctx.vault.on("create", (path) => {
       if (!path || isHiddenPath(path)) return;
-      if (!alive || !settings.realTimeUpdate || !settings.processCreated) return;
+      if (!alive || !settings.realTimeUpdate) return;
       if (!isIncludedFile(path, settings)) return;
       if (isExcludedFolderPath(path, settings)) return;
       if (!isMarkdownPath(path) && !(settings.processCanvas && isCanvasPath(path))) return;
