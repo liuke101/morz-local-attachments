@@ -2354,6 +2354,116 @@ describe("collect external attachments", () => {
     );
   });
 
+  test("copy mode names collected attachments using host image rename hash and template", async () => {
+    const crypto = require("node:crypto");
+    const photo = png("photo");
+    const photoHash = crypto.createHash("sha256").update(Buffer.from(photo)).digest("hex").slice(0, 8);
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![photo](shared/photo.png)",
+          "shared/photo.png": photo,
+        },
+        hostPrefs: { imageRename: "hash" },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        const target = `notes/assets/${photoHash}.png`;
+        assert.ok(env.exists(target), "missing hashed attachment " + target);
+        assert.deepEqual(
+          Array.from(env.files.get(target).bytes),
+          Array.from(photo)
+        );
+        assert.equal(env.read("notes/a.md"), `![photo](assets/${photoHash}.png)`);
+        assert.ok(env.exists("shared/photo.png"), "copy mode must keep source");
+        assert.equal(env.removeCalls.length, 0);
+      }
+    );
+    const pic = png("pic");
+    const picHash = crypto.createHash("sha256").update(Buffer.from(pic)).digest("hex").slice(0, 8);
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "shared/pic.png": pic,
+        },
+        hostPrefs: {
+          imageRename: "template",
+          imageRenameTemplate: "{notename}-{name}-{hash}",
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        const target = `notes/assets/a-pic-${picHash}.png`;
+        assert.ok(env.exists(target), "missing templated attachment " + target);
+        assert.deepEqual(
+          Array.from(env.files.get(target).bytes),
+          Array.from(pic)
+        );
+        assert.equal(env.read("notes/a.md"), `![pic](assets/a-pic-${picHash}.png)`);
+        assert.ok(env.exists("shared/pic.png"), "copy mode must keep source");
+        assert.equal(env.removeCalls.length, 0);
+      }
+    );
+  });
+
+  test("move mode keeps original attachment names despite host image rename", async () => {
+    const crypto = require("node:crypto");
+    const moved = png("moved");
+    const movedHash = crypto.createHash("sha256").update(Buffer.from(moved)).digest("hex").slice(0, 8);
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/b.md": '![b](../shared/pic.png "B title")',
+          "other/c.md": "![[shared/pic.png|200]]",
+          "shared/pic.png": moved,
+        },
+        settings: { collectExternalAttachments: "move" },
+        hostPrefs: { imageRename: "hash" },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.ok(!env.exists(`notes/assets/${movedHash}.png`));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(moved)
+        );
+        assert.ok(!env.exists("shared/pic.png"));
+        assert.ok(env.removeCalls.includes("shared/pic.png"));
+        assert.equal(env.read("notes/a.md"), "![pic](assets/pic.png)");
+        assert.equal(env.read("other/b.md"), '![b](../notes/assets/pic.png "B title")');
+        assert.equal(env.read("other/c.md"), "![[../notes/assets/pic.png|200]]");
+      }
+    );
+    const templated = png("templated");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![photo](shared/photo.png)",
+          "shared/photo.png": templated,
+        },
+        settings: { collectExternalAttachments: "move" },
+        hostPrefs: {
+          imageRename: "template",
+          imageRenameTemplate: "{notename}-{name}",
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/photo.png"));
+        assert.ok(!env.exists("notes/assets/a-photo.png"));
+        assert.ok(!env.exists("shared/photo.png"));
+        assert.equal(env.read("notes/a.md"), "![photo](assets/photo.png)");
+      }
+    );
+  });
+
   test("off mode leaves external references untouched", async () => {
     const note = [
       "![pic](shared/pic.png)",
