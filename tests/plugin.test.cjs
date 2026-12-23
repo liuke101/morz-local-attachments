@@ -706,6 +706,7 @@ describe("plugin surface", () => {
         "remove-orphans-note-folder",
         "remove-orphans-all-note-folders",
         "remove-orphans-folder",
+        "remove-orphans-vault",
         "convert-selection-to-uri",
         "convert-selection-to-md",
         "set-title-as-name",
@@ -1944,6 +1945,39 @@ describe("orphan cleanup", () => {
         await env.runCommand("remove-orphans-folder");
         assert.deepEqual(env.trashCalls, ["assets/orphan.png"]);
         assert.deepEqual(env.removeCalls, []);
+      }
+    );
+  });
+
+  test("removes unreferenced attachments across the whole vault and preserves canvas references", async () => {
+    await withEnv(
+      {
+        files: {
+          "notes/a.md": "![keep](../assets/keep.png)\n![[keep-noext]]\n",
+          "notes/board.canvas": JSON.stringify({
+            nodes: [{ type: "file", file: "../misc/canvas-keep.png" }],
+          }),
+          "assets/keep.png": png("keep"),
+          "assets/keep-noext.png": png("keep-noext"),
+          "misc/canvas-keep.png": png("canvas-keep"),
+          "misc/orphan.png": png("orphan"),
+          "root-orphan.pdf": new TextEncoder().encode("%PDF-1.4"),
+          ".trash/hidden.png": png("hidden"),
+        },
+        settings: { processCanvas: false },
+      },
+      async (env) => {
+        await env.runCommand("remove-orphans-vault");
+        assert.equal(env.confirms.length, 1);
+        assert.match(env.confirms[0].message, /2 unreferenced file/);
+        assert.match(env.confirms[0].message, /KB/);
+        assert.deepEqual([...env.trashCalls].sort(), ["misc/orphan.png", "root-orphan.pdf"]);
+        assert.ok(env.exists("assets/keep.png"));
+        assert.ok(env.exists("assets/keep-noext.png"));
+        assert.ok(env.exists("misc/canvas-keep.png"));
+        assert.ok(env.exists(".trash/hidden.png"));
+        assert.ok(!env.exists("misc/orphan.png"));
+        assert.ok(!env.exists("root-orphan.pdf"));
       }
     );
   });
