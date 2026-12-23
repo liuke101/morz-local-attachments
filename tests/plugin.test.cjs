@@ -2665,6 +2665,79 @@ describe("collect external attachments", () => {
       }
     );
   });
+
+  test("move mode keeps frontmatter, canvas and fragment references valid", async () => {
+    const pic = png("shared-pic");
+    const doc = new TextEncoder().encode("%PDF-1.4 doc");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md":
+            '---\ncover: "![[shared/pic.png]]"\n---\n![pic](shared/pic.png)\n[doc](shared/doc.pdf#page=2)\n',
+          "other/b.md":
+            '---\ncover: "![c](../shared/pic.png)"\n---\n[doc](../shared/doc.pdf#page=2)\n',
+          "other/board.canvas": JSON.stringify({
+            nodes: [
+              { id: "1", type: "file", file: "../shared/pic.png" },
+              { id: "2", type: "file", file: "../shared/doc.pdf" },
+            ],
+          }),
+          "shared/pic.png": pic,
+          "shared/doc.pdf": doc,
+        },
+        settings: {
+          collectExternalAttachments: "move",
+          processFrontmatter: false,
+          processCanvas: false,
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.ok(env.exists("notes/assets/doc.pdf"));
+        assert.ok(!env.exists("shared/pic.png"));
+        assert.ok(!env.exists("shared/doc.pdf"));
+        assert.equal(
+          env.read("notes/a.md"),
+          '---\ncover: "![[assets/pic.png]]"\n---\n![pic](assets/pic.png)\n[doc](assets/doc.pdf#page=2)\n'
+        );
+        assert.equal(
+          env.read("other/b.md"),
+          '---\ncover: "![c](../notes/assets/pic.png)"\n---\n[doc](../notes/assets/doc.pdf#page=2)\n'
+        );
+        const board = JSON.parse(env.read("other/board.canvas"));
+        assert.equal(board.nodes[0].file, "../notes/assets/pic.png");
+        assert.equal(board.nodes[1].file, "../notes/assets/doc.pdf");
+      }
+    );
+  });
+
+  test("move mode removes the source when a readonly baseFileName link needs no text change", async () => {
+    const pic = png("base-name");
+    const readonlyNote = "![pic](pic.png)";
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/locked.md": { kind: "text", text: readonlyNote, readonly: true },
+          "shared/pic.png": pic,
+        },
+        settings: {
+          collectExternalAttachments: "move",
+          pathInTags: "baseFileName",
+        },
+      },
+      async (env) => {
+        await env.runCommand("localize-current");
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.ok(!env.exists("shared/pic.png"));
+        assert.equal(env.read("other/locked.md"), readonlyNote);
+        assert.equal(await env.vault.resolveLink("pic.png", { source: "other/locked.md" }), "notes/assets/pic.png");
+      }
+    );
+  });
 });
 
 describe("static contract checks", () => {
