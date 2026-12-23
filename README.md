@@ -1,161 +1,158 @@
-# Local Attachments
+# 本地附件
 
-A native Morz SDK plugin that downloads remote media and embedded images into your local workspace, rewrites links to the saved files, and cleans up orphaned attachments.
+一个 Morz 原生 SDK 插件：把笔记中的远程媒体和内嵌图片下载到本地工作区，自动改写链接，并清理孤立附件。
 
-This is a ground-up rewrite of the Obsidian plugin [Local Images Plus](https://github.com/Sergei-Korneev/obsidian-local-images-plus) for the Morz native SDK (`sdk: 1`). It uses the `ctx.*` API and reads Morz's persisted image preferences because the SDK does not expose them. It ships as `manifest.json` + `main.js` with no build step and has no Obsidian compatibility dependency.
+## 安装
 
-## Install
-
-The plugin folder contains:
+插件目录包含：
 
 ```text
 morz-local-attachments/
 ├── manifest.json
 ├── main.js
 ├── icon.svg
-├── README.md
-└── README.zh.md
+└── README.md
 ```
 
-1. Open **Settings → Plugins** in Morz (desktop or https://app.morz.app).
-2. Open the **More plugin actions** menu and choose **Install from a local folder...**.
-3. Select this folder, then enable **Local Attachments** if it is not already enabled.
+1. 打开 Morz 桌面端或网页版（https://app.morz.app）的 **设置 → 插件**。
+2. 打开 **更多插件操作** 菜单，选择 **从本地文件夹安装…**。
+3. 选择本目录，然后在插件列表中启用 **本地附件**（安装后默认已启用）。
 
-Requires Morz core `0.3.21+`.
+最低核心版本：Morz `0.3.21+`。
 
-## What it does
+## 功能
 
-- Downloads remote images, audio, video, PDFs, archives, and other media referenced in notes and rewrites the links to local attachments.
-- Supports Markdown images, linked images, wiki embeds (`![[https://...]]`), raw HTML `<img src="...">`, `data:` base64 URLs, and YAML frontmatter values.
-- Extracts inline `<svg>...</svg>` blocks to `.svg` attachments and embeds them.
-- Uses Morz's Images and attachments settings for the attachment folder and new file names, including frontmatter folder overrides.
-- Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
-- Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
-- Optionally collects attachments referenced from outside a note's attachment folder into that folder during manual and automatic localization. **Copy** (default) keeps the originals; **Move** removes them and updates links in other notes that reference them.
-- Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries (works through the desktop host proxy; browser `fetch` strips forbidden `Referer` headers). Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
-- Removes orphaned attachments in the current note's folder, in every note's folder, or in a chosen workspace folder after confirmation. Note folders follow Morz's Images and attachments settings. A file is orphaned when no note or canvas references it. Files move to the trash by default.
-- File tree menu: **Localize attachments for this note**.
-- Editor context menu under **Plugins**: **Download this media file**, which downloads only the remote media link at the clicked position and never collects other attachments.
+- 下载笔记中引用的远程图片、音频、视频、PDF、压缩包等媒体，并把链接改写为本地附件。
+- 支持 Markdown 图片、带链接的图片、wiki 远程嵌入 `![[https://...]]`、原始 HTML `<img src="...">`、`data:` Base64 URL 和 YAML frontmatter 中的图片值。
+- 提取正文中的内联 `<svg>...</svg>` 块为 `.svg` 附件并嵌入。
+- 新附件的文件夹和文件名遵循 Morz 的“图片与附件”设置，并支持 frontmatter 图片目录字段覆盖。
+- 直连下载内容按原始字节保存，不做压缩或重新编码；通过跨域中转下载的图片可能被中转服务重新编码。
+- 目标文件名和内容都相同时复用已有附件。名称冲突时添加数字后缀。
+- 可选：本地化笔记时（手动或自动），把引用自该笔记附件文件夹外部的附件收集到附件文件夹中。**复制**（默认）保留原文件；**移动**会删除原文件，并更新其他笔记中引用这些附件的链接。
+- 支持 URL 排除正则、扩展名排除、未知类型下载、最小文件大小过滤。frontmatter 的 `source` 会作为重试下载时的 Referer 回退（桌面端宿主代理有效；浏览器 `fetch` 会忽略 Referer 头）。
+- 在确认后清理当前笔记的附件文件夹、所有笔记的附件文件夹或指定工作区文件夹中的孤立附件。笔记附件文件夹按 Morz“图片与附件”设置解析。未被任何笔记或画布引用的文件视为孤立附件，默认移到回收站。
+- 文件树插件菜单：**本地化此笔记的附件**。
+- 编辑器右键菜单的 **插件** 子菜单：**下载此媒体文件**，只下载点击位置附近的远程媒体链接，不收集其他附件。
 
-All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and manifest `*I18n`. Settings use `ctx.settings.defineSchema` and the host's grouped settings form.
+所有用户可见文案均通过 `ctx.i18n.t` 和 manifest 的 `nameI18n` / `descriptionI18n` 提供中英双语。设置通过 `ctx.settings.defineSchema` 交由宿主生成分组表单，修改即时保存。
 
-## Commands
+## 命令
 
-| Command | Description |
+| 命令 | 说明 |
 | --- | --- |
-| Localize attachments for the current note | Process the active note. New files go to the folder resolved from Morz's image settings. |
-| Localize attachments for all notes | Confirm, then process every matching Markdown note and `.canvas` file when listed and enabled. |
-| Remove orphaned attachments in this note's folder | Remove files in the folder resolved from Morz's Images and attachments settings. A file is an orphan when no note or canvas references it. |
-| Remove orphaned attachments in all notes' folders | Resolve the attachment folder of every note from Morz's Images and attachments settings. Remove files that no note or canvas references after confirmation. |
-| Remove orphaned attachments in a folder... | Ask for a workspace folder, scan all notes and canvases, then confirm removal of unreferenced files. The input defaults to the active note's folder. |
+| 本地化当前笔记的附件 | 处理活动笔记。新文件保存到由 Morz 图片设置解析出的文件夹。 |
+| 本地化所有笔记的附件 | 确认后处理所有匹配的 Markdown 笔记，以及列在附件中且启用的 `.canvas` 文件。 |
+| 移除当前笔记附件文件夹中的孤立附件 | 清理 Morz“图片与附件”设置解析出的当前笔记附件文件夹。未被任何笔记或画布引用的文件才会被移除。 |
+| 移除所有笔记附件文件夹中的孤立附件 | 按 Morz“图片与附件”设置解析每篇笔记的附件文件夹。确认后移除其中未被任何笔记或画布引用的文件。 |
+| 移除指定文件夹中的孤立附件… | 输入工作区文件夹路径，扫描所有笔记和画布后确认移除未引用文件。输入框默认填入活动笔记的附件文件夹。 |
 
-The status bar ribbon button runs **Localize attachments for the current note**.
+状态栏的插件图标按钮等同于 **本地化当前笔记的附件**。
 
-Note-localizing actions (the commands above, the ribbon button, the file tree menu, and automatic processing) also collect attachments from other folders when **Collect attachments from other folders** is enabled. **Download this media file** is the only action that never collects external attachments.
+本地化笔记的操作（上述命令、状态栏按钮、文件树菜单和自动处理）在启用“收集其他文件夹中的附件”时也会收集其他文件夹中的附件。只有 **下载此媒体文件** 不收集外部附件。
 
-## Settings
+## 设置
 
-| Setting | Default | Notes |
+| 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| Show notifications | on | Notifications on manual and automatic processing. |
-| Context menu: download single file | on | Adds **Download this media file** to the Plugins submenu of the editor context menu. |
-| Automatic processing | off | Process notes on create, modify, and pasted or typed media and local attachment links. |
-| Automatic processing delay (seconds) | `1` | Debounce interval for automatic processing. |
-| Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |
-| Process images in frontmatter | on | Localize YAML frontmatter embeds, bare media URLs, list URLs, and Markdown images. |
-| Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual and automatic note localization. |
-| Preserve link captions and sizes | on | Keep alt text, wiki size suffixes, and Markdown titles. |
-| Plain paths in frontmatter | off | Write plain paths in YAML instead of `![[embed]]` values. |
-| Save source URL | Do not save | `none`, `link` (`[Source](url)` below), `text` (URL below), or `caption`. |
-| How to write paths in links | Relative path | Absolute path (`fullDirPath`), Relative path (`onlyRelative`), or Filename only (`baseFileName`). |
-| Include file types | `md|canvas` | Pipe-separated extensions. |
-| Excluded folders | empty | One workspace folder path per line. Skipped by automatic processing. |
-| URL exclude regexps | empty | One case-insensitive regexp per line. Matching URLs are left untouched. |
-| Excluded extensions | `cnt|php|htm|html` | Pipe-separated extensions never downloaded. |
-| Download unknown file types | off | Save unknown content with the `.unknown` extension. |
-| Download attempts per attachment | `2` | Rotates between the URL origin and frontmatter `source` as referer, plus one plain GET fallback. |
-| Image proxy for blocked downloads | `https://images.weserv.nl/?url={url}` | Retried once when the browser blocks a download through CORS. `{url}` becomes the encoded original URL (or is appended if missing). The default proxy may re-encode images. Leave empty to disable. |
-| Minimum file size (KB) | `0` | Skip smaller files. `0` disables the limit. |
-| Remove files completely | off | Permanently delete orphaned files instead of moving them to trash. |
-| Debug logging | off | Console diagnostics. |
+| 显示通知 | 开 | 手动和自动处理完成时显示通知。 |
+| 右键菜单：下载单个文件 | 开 | 在编辑器右键菜单的“插件”子菜单加入“下载此媒体文件”。 |
+| 自动处理 | 关 | 创建、修改或粘贴/输入媒体和本地附件链接时自动处理笔记。 |
+| 自动处理延迟（秒） | `1` | 自动处理的防抖间隔。 |
+| 处理 Canvas 文件 | 开 | 工作区列表中可见 `.canvas` 文件时也本地化其中媒体链接。 |
+| 处理 frontmatter 中的图片 | 开 | 处理 YAML frontmatter 的嵌入、裸媒体 URL、列表 URL 和 Markdown 图片。 |
+| 收集其他文件夹中的附件 | 复制 | `off`（不收集）、`copy`（复制，保留原文件）或 `move`（移动，删除原文件并更新其他笔记中的链接）。适用于手动和自动本地化笔记。 |
+| 保留链接标题与尺寸 | 开 | 保留替代文本、wiki 尺寸后缀和 Markdown 标题。 |
+| frontmatter 中使用纯路径 | 关 | 在 YAML 中写纯路径而不是 `![[嵌入]]`。 |
+| 保存来源 URL | 不保存 | `none`、`link`（下方 `[Source](url)`）、`text`（下方 URL）或 `caption`（作为标题）。 |
+| 链接中路径的写法 | 相对路径 | 绝对路径（`fullDirPath`）、相对路径（`onlyRelative`）或仅文件名（`baseFileName`）。 |
+| 包含的文件类型 | `md|canvas` | 用竖线分隔的扩展名。 |
+| 排除的文件夹 | 空 | 每行一个工作区文件夹路径。自动处理会跳过。 |
+| URL 排除正则表达式 | 空 | 每行一个不区分大小写的正则。匹配的 URL 保持不变。 |
+| 排除的扩展名 | `cnt|php|htm|html` | 不下载的扩展名，用竖线分隔。 |
+| 下载未知文件类型 | 关 | 以 `.unknown` 扩展名保存无法识别类型的文件。 |
+| 每个附件的下载尝试次数 | `2` | 在 URL 来源域和 frontmatter `source` 之间轮换 Referer，并额外尝试一次无头请求。 |
+| 跨域下载中转 | `https://images.weserv.nl/?url={url}` | 浏览器因 CORS 阻止下载时重试一次。`{url}` 会替换为编码后的原始 URL（缺失时附加在末尾）。默认服务可能重新编码图片。留空可禁用。 |
+| 文件大小下限（KB） | `0` | 跳过更小的文件。0 表示不限制。 |
+| 彻底删除文件 | 关 | 永久删除孤立文件而不是移到回收站。 |
+| 调试日志 | 关 | 在控制台输出诊断信息。 |
 
-## Folders and file names
+## 文件夹与文件名
 
-Attachment folders and new file names follow Morz's **Images and attachments** settings. Change them in Morz settings, not in this plugin.
+新附件的文件夹和文件名遵循 Morz 的“图片与附件”设置。请在 Morz 设置中修改，本插件不再提供这些选项。
 
-Folder mapping:
+文件夹映射：
 
-- `assets` copies to `./assets` beside the note.
-- `filename-assets` copies to `./${filename}.assets` beside the note.
-- `custom` uses **Image folder**. An empty value falls back to `./assets`.
-- `data-uri` falls back to `./assets` because the plugin saves files instead of embedding them.
+- `assets` 保存到笔记旁的 `./assets`。
+- `filename-assets` 保存到笔记旁的 `./${filename}.assets`。
+- `custom` 使用“图片文件夹”设置。留空时回退到 `./assets`。
+- `data-uri` 回退到 `./assets`，因为插件会把文件写入工作区而不是内嵌到文档。
 
-A folder template starting with `/` or `\` resolves from the workspace root. Other templates resolve from the note folder. Folder templates support `{date}`, `{date:fmt}`, `{time}`, `{time:fmt}`, `{notename}`, and `${filename}`. Date formats support `YYYY`, `YY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, `mm`, `m`, `ss`, `s`, `SSS`, `SS`, and `S`.
+模板以 `/` 或 `\` 开头时从工作区根目录解析。其他模板从笔记所在目录解析。文件夹模板支持 `{date}`、`{date:fmt}`、`{time}`、`{time:fmt}`、`{notename}` 和 `${filename}`。日期格式支持 `YYYY`、`YY`、`MM`、`M`、`DD`、`D`、`HH`、`H`、`mm`、`m`、`ss`、`s`、`SSS`、`SS` 和 `S`。
 
-Frontmatter folder override:
+Frontmatter 文件夹覆盖：
 
-- The plugin reads `typora-copy-images-to` by default.
-- Set **Frontmatter field for image folder** to use another key.
-- The value `upload` is ignored and the host folder setting applies.
+- 插件默认读取 `typora-copy-images-to`。
+- 在“图片目录字段”中填写其他字段名后，改用该字段。
+- 值为 `upload` 时忽略覆盖，使用宿主文件夹设置。
 
-New file names:
+新文件名：
 
-- `keep` (default) keeps the source file stem. Generic names such as `image.png` become `image-YYYYMMDDHHmmss`.
-- `date` adds a `YYYY-MM-DD-` prefix. Generic names use `YYYY-MM-DD-HHmmss`.
-- `hash` uses the first 4 bytes of the SHA-256 digest as 8 lowercase hex characters.
-- `template` uses **Image name template** with `{date}`, `{time}`, `{name}`, `{notename}`, and `{hash}`. Supported date tokens match the folder template.
+- `keep`（默认）保留源文件名主干。`image.png` 这类通用名称会变为 `image-YYYYMMDDHHmmss`。
+- `date` 添加 `YYYY-MM-DD-` 前缀。通用名称使用 `YYYY-MM-DD-HHmmss`。
+- `hash` 使用 SHA-256 摘要前 4 字节，输出 8 位小写十六进制字符。
+- `template` 使用“图片命名模板”，支持 `{date}`、`{time}`、`{name}`、`{notename}` 和 `{hash}`。日期标记与文件夹模板一致。
 
-Source names come from the decoded URL path basename. Data URLs and inline SVG blocks use `image.<ext>`. Invalid file name characters are replaced with `-`. The file extension comes from content detection. An existing file with the same name and identical bytes is reused.
+源名称取自解码后的 URL 路径文件名。data URL 和内联 SVG 使用 `image.<ext>`。非法文件名字符会替换为 `-`。文件扩展名由内容检测决定。已有附件名称和字节都相同时直接复用。
 
-Morz handles attachment folder sync when a note is renamed. This plugin does not move, rename, or trash folders on note rename or delete.
+笔记重命名时的附件文件夹同步由 Morz 处理。本插件在笔记重命名或删除时不会移动、重命名或回收附件文件夹。
 
-## Collecting external attachments
+## 收集外部附件
 
-When **Collect attachments from other folders** is set to `copy` or `move`, localizing a note manually or automatically looks for local attachments referenced from outside that note's resolved attachment folder and brings them into the folder.
+当“收集其他文件夹中的附件”设为 `copy` 或 `move` 时，手动或自动本地化笔记会查找引用自该笔记附件文件夹外部的本地附件，并把它们收集到附件文件夹中。
 
-- **Copy** (default) writes a copy into the attachment folder and keeps the original file. Collected copies are named using Morz's **Images and attachments** **Insert file rename** setting.
-- **Move** writes the file into the attachment folder using its original file name, rewrites links in other Markdown notes and `.canvas` files so they point to the new location relative to each note, and then removes the original. If another note that references a moved file is read-only, its matched sources are not removed. Frontmatter links in other notes are scanned in this rewrite pass even when **Process images in frontmatter** is off, so moved files do not break them.
-- **Off** disables collection. **Download this media file** never collects external attachments.
-- Supported references include Markdown images, linked images, wiki embeds and plain wiki links, HTML `<img>`, plain Markdown links, frontmatter embeds and Markdown images (only when **Process images in frontmatter** is on), and `.canvas` file nodes.
-- Links keep their original syntax: wiki sizes and aliases, Markdown alt text and titles, HTML attributes, and the outer link of linked images are preserved. Paths follow **How to write paths in links**; Markdown paths containing spaces or parentheses are wrapped in angle brackets.
-- Existing files with identical bytes are reused; name collisions get a numeric suffix such as `image (1).png`.
-- References already inside the note's attachment folder are left untouched, as are hidden files, notes, canvases, unresolved links, and remote URLs.
+- **复制**（默认）把副本写入附件文件夹，保留原文件。复制收集的附件按 Morz“图片与附件”中的“插入文件重命名”设置命名。
+- **移动**把文件按原文件名写入附件文件夹，重写其他 Markdown 笔记和 `.canvas` 文件中指向新位置的相对链接，然后删除原文件。如果引用被移动文件的其他笔记为只读，则不会删除其匹配的源文件。即使“处理 frontmatter 中的图片”关闭，此次重写仍会扫描其他笔记的 frontmatter 链接，避免移动后链接失效。
+- **不收集**禁用收集。**下载此媒体文件** 不会收集外部附件。
+- 支持的引用包括 Markdown 图片、带链接的图片、wiki 嵌入与普通 wiki 链接、HTML `<img>`、普通 Markdown 链接、frontmatter 嵌入和 Markdown 图片（仅当“处理 frontmatter 中的图片”开启时），以及 `.canvas` 文件节点。
+- 链接保持原有语法：保留 wiki 尺寸和别名、Markdown 替代文本与标题、HTML 属性以及带链接图片的外层链接。路径写法遵循“链接中路径的写法”；包含空格或括号的 Markdown 路径会使用尖括号。
+- 内容完全相同的已有文件会直接复用；名称冲突时添加数字后缀，例如 `image (1).png`。
+- 已在笔记附件文件夹内的引用保持不变；隐藏文件、笔记、画布、无法解析的链接和远程 URL 也不会被收集。
 
-## Differences from the Obsidian original
+## 与原 Obsidian 插件的差异
 
-The Morz native SDK does not provide Node/Electron, arbitrary disk access, or Obsidian's paste hook. Morz provides image folder and naming preferences, so the rewrite uses them. The rewrite makes these changes deliberately:
+Morz 原生 SDK 不提供 Node/Electron、任意磁盘路径访问或 Obsidian 的粘贴钩子。Morz 提供图片文件夹和命名设置，因此重写直接使用宿主设置。重写做了以下取舍：
 
-- `file:///...` links are skipped because a native Morz plugin cannot read arbitrary disk paths. Remote `http(s)` and `data:` URLs are supported.
-- Plugin-specific folder and naming settings are removed. New attachments follow Morz's Images and attachments settings, including the frontmatter folder field. The `data-uri` insert mode falls back to `./assets` because the plugin saves files.
-- The SDK does not expose Morz's image folder or naming preferences. The plugin reads `window.morzApp.prefs`, falls back to `localStorage["morz.preferences"]`, then uses Morz's defaults.
-- Obsidian's global "Use Markdown links" config is not exposed by the SDK. The plugin always generates Markdown links `![alt](path)`, adding angle brackets only when the path contains spaces or parentheses.
-- Context menu integration uses `ctx.ui.menu` and therefore lives in the editor menu's **Plugins** submenu instead of patching a global menu prototype.
-- Automatic processing reacts to `ctx.active.onChange` (user edits), `ctx.vault` create and modify events, and debounced processing instead of a paste event and interval queue.
-- Obsidian's "Disable additional commands", "Process all new attachments" (moving files out of Obsidian's default attachment folder), and "Do not create Obsidian folder" options are omitted.
-- PNG compression and local PNG renaming are removed. Direct downloads are saved byte for byte; proxied images may be re-encoded by the proxy. Morz's own image optimization applies to images inserted in the editor.
-- Attachment folder sync on note rename is handled by Morz. The plugin does not track note rename or delete events for folders.
-- Web/PWA downloads go through browser `fetch` and therefore require CORS on the target server. When a fetch fails with a network/CORS error and **Image proxy for blocked downloads** is non-empty, the plugin retries once through that URL template. Normal HTTP errors such as 403 do not use the proxy. Leave the setting empty to disable the fallback. The desktop host proxy is not subject to CORS. Browser `fetch` also ignores forbidden headers such as `Referer` and `User-Agent`, so the frontmatter `source` referer fallback has no effect on the web; retries still repeat the request up to the configured count. The manifest declares `http://*` and `https://*` in `network`.
+- `file:///...` 链接会被跳过，因为原生插件无法读取任意本地磁盘路径。支持远程 `http(s)` 和 `data:` URL。
+- 移除插件自带的文件夹和命名设置。新附件遵循 Morz 的“图片与附件”设置，包括 frontmatter 图片目录字段。`data-uri` 插入模式回退到 `./assets`，因为插件会把文件写入工作区。
+- SDK 不暴露 Morz 的图片文件夹和命名设置。插件读取 `window.morzApp.prefs`，再回退到 `localStorage["morz.preferences"]`，两者都不可用时使用 Morz 默认值。
+- SDK 不暴露宿主的全局“使用 Markdown 链接”配置。插件始终生成 Markdown 链接 `![alt](路径)`，仅当路径包含空格或括号时使用尖括号。
+- 右键菜单使用 `ctx.ui.menu`，因此位于编辑器右键的“插件”子菜单中，不再改写全局菜单原型。
+- 自动处理改为响应 `ctx.active.onChange`（用户编辑）、`ctx.vault` 创建/修改事件与防抖队列，不再使用粘贴钩子和轮询队列。
+- 省略了 Obsidian 专属的“禁用额外命令”、“处理所有新附件”（从 Obsidian 默认附件文件夹搬移）和“不创建 Obsidian 附件文件夹”。
+- 移除 PNG 压缩和本地 PNG 重命名。直连下载内容按原始字节保存；经中转下载的图片可能被重新编码。Morz 自带的图片优化适用于在编辑器中插入的图片。
+- 笔记重命名时的附件文件夹同步由 Morz 处理。插件不再跟踪笔记重命名或删除事件来移动附件文件夹。
+- 网页版/PWA 的下载走浏览器 `fetch`，目标服务器需要允许 CORS。fetch 因网络/CORS 错误失败且“跨域下载中转”非空时，插件会通过该 URL 模板重试一次。403 等普通 HTTP 错误不会触发中转。将设置留空即可禁用回退。桌面端宿主代理不受 CORS 限制。浏览器 `fetch` 还会忽略 `Referer`、`User-Agent` 等禁止头，因此网页版无法真正发送 frontmatter `source` Referer；重试仍会按设定次数重复请求。manifest 的 `network` 声明了 `http://*` 和 `https://*`。
 
-## Verification
+## 验证
 
-Unit and behavior tests use a fake `ctx` and run with Node:
+行为测试使用 mock `ctx`，通过 Node 运行：
 
 ```bash
 node --test tests/plugin.test.cjs
 ```
 
-The official Morz plugin validator:
+官方 Morz 插件校验器：
 
 ```bash
 node scripts/validate-plugin.mjs .
 ```
 
-The plugin was also exercised in the browser at https://app.morz.app: installation from a local folder, manifest and schema localization, command palette entries, status bar ribbon, editor context menu contribution, manual and automatic processing, remote image and SVG downloads, data URLs, inline SVG extraction, HTML `<img>` rewriting, frontmatter rewrites, failure reporting, orphan cleanup with confirmation. Host folder and naming resolution is covered by the behavior tests above.
+插件也已在 https://app.morz.app 浏览器中实测：从本地文件夹安装、中文 manifest/设置表单、命令面板、状态栏入口、编辑器右键菜单、手动与自动处理、远程图片与 SVG 下载、data URL、内联 SVG 提取、HTML `<img>` 改写、frontmatter 改写、失败提示、孤立附件确认清理。宿主文件夹与命名解析由上述行为测试覆盖。
 
-## Credits and license
+## 致谢与许可
 
-Morz native port: liuke101.
+Morz 原生移植：liuke101。
 
-Original Obsidian plugin: [Local Images Plus](https://github.com/Sergei-Korneev/obsidian-local-images-plus) by Sergei Korneev, based on earlier work by niekcandaele and aleksey-rezvov.
+原 Obsidian 插件：[Local Images Plus](https://github.com/Sergei-Korneev/obsidian-local-images-plus)，作者 Sergei Korneev，基于 niekcandaele 与 aleksey-rezvov 的早期工作。
 
-MIT License. See `LICENSE`.
+MIT 许可，详见 `LICENSE`。
