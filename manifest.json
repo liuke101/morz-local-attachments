@@ -4,7 +4,7 @@
   "nameI18n": {
     "zh": "本地附件"
   },
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Download remote media and inline images into your local vault, rewrite links to the saved files, and clean up orphaned attachments.",
   "descriptionI18n": {
     "zh": "将远程媒体和网页内嵌图片下载到本地仓库，自动改写链接，并清理孤立附件。"
