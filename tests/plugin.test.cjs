@@ -1790,19 +1790,30 @@ describe("orphan cleanup", () => {
     );
   });
 
-  test("note-folder orphan command warns for the shared default folder", async () => {
+  test("note-folder orphan command uses the folder resolved from Morz image settings across all notes", async () => {
     await withEnv(
       {
         activePath: "notes/doc.md",
-        files: { "notes/doc.md": "x" },
+        files: {
+          "notes/doc.md": "![used](assets/used.png)\n",
+          "notes/other.md": "![used](assets/used-by-other.png)\n",
+          "notes/assets/used.png": png("used"),
+          "notes/assets/used-by-other.png": png("used-by-other"),
+          "notes/assets/orphan.png": png("orphan"),
+          "notes/assets/orphan2.png": png("orphan2"),
+        },
         hostPrefs: { imageInsert: "assets" },
       },
       async (env) => {
         await env.runCommand("remove-orphans-note-folder");
-        assert.equal(env.confirms.length, 0);
-        const warning = env.notices.find((n) => n.options.kind === "warning");
-        assert.ok(warning);
-        assert.match(warning.message, /Remove orphaned attachments in a folder/);
+        assert.equal(env.confirms.length, 1);
+        assert.match(env.confirms[0].message, /notes\/assets/);
+        assert.ok(env.trashCalls.includes("notes/assets/orphan.png"));
+        assert.ok(env.trashCalls.includes("notes/assets/orphan2.png"));
+        assert.ok(env.exists("notes/assets/used.png"));
+        assert.ok(env.exists("notes/assets/used-by-other.png"));
+        assert.ok(!env.exists("notes/assets/orphan.png"));
+        assert.ok(!env.exists("notes/assets/orphan2.png"));
       }
     );
   });
