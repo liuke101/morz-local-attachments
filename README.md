@@ -70,7 +70,7 @@ The status bar ribbon button runs **Localize attachments for the current note**.
 | Plain paths in frontmatter | off | Write plain paths in YAML instead of `![[embed]]` values. |
 | Save source URL | Do not save | `none`, `link` (`[Source](url)` below), `text` (URL below), or `caption`. |
 | Use Markdown links instead of wiki embeds | on | Generate `![alt](path)` instead of `![[path]]`. Angle brackets are added only when the path contains spaces or parentheses. |
-| How to write paths in links | Full path | `fullDirPath`, `onlyRelative`, or `baseFileName`. |
+| How to write paths in links | Relative path | Absolute path (`fullDirPath`), Relative path (`onlyRelative`), or Filename only (`baseFileName`). |
 | Include file types | `md|canvas` | Pipe-separated extensions. |
 | Excluded folders | empty | One workspace folder path per line. Skipped by automatic processing. |
 | URL exclude regexps | empty | One case-insensitive regexp per line. Matching URLs are left untouched. |

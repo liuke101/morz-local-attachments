@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   downUnknown: false,
   ExcludedFoldersList: "",
   useMarkdownLinkFormat: true,
-  pathInTags: "fullDirPath",
+  pathInTags: "onlyRelative",
   removeOrphansCompl: false,
   processCanvas: true,
   includeps: "md|canvas",
@@ -2294,15 +2294,15 @@ function buildSettingsSchema(t) {
       type: "select",
       group: groupLinks,
       options: [
-        ["fullDirPath", t("settings.pathInTags.fullDirPath", "Full path", "完整路径")],
-        ["onlyRelative", t("settings.pathInTags.onlyRelative", "Relative to note", "相对于笔记")],
-        ["baseFileName", t("settings.pathInTags.baseFileName", "Only filename", "仅文件名")],
+        ["fullDirPath", t("settings.pathInTags.fullDirPath", "Absolute path", "绝对路径")],
+        ["onlyRelative", t("settings.pathInTags.onlyRelative", "Relative path", "相对路径")],
+        ["baseFileName", t("settings.pathInTags.baseFileName", "Filename only", "仅文件名")],
       ],
       label: t("settings.pathInTags.label", "How to write paths in links", "链接中路径的写法"),
       help: t(
         "settings.pathInTags.help",
-        "Choose whether links contain full workspace paths, paths relative to the note, or only the file name.",
-        "选择链接中写入完整工作区路径、相对笔记的路径，还是仅文件名。"
+        "Choose whether links contain the workspace absolute path, the path relative to the note, or only the file name.",
+        "选择链接中写入工作区绝对路径、相对笔记的路径，还是仅文件名。"
       ),
       value: DEFAULT_SETTINGS.pathInTags,
     },

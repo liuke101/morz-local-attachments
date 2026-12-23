@@ -68,7 +68,7 @@ morz-local-attachments/
 | frontmatter 中使用纯路径 | 关 | 在 YAML 中写纯路径而不是 `![[嵌入]]`。 |
 | 保存来源 URL | 不保存 | `none`、`link`（下方 `[Source](url)`）、`text`（下方 URL）或 `caption`（作为标题）。 |
 | 使用 Markdown 链接而非 wiki 嵌入 | 开 | 生成 `![alt](路径)` 而非 `![[路径]]`。仅当路径包含空格或括号时使用尖括号。 |
-| 链接中路径的写法 | 完整路径 | `fullDirPath`、`onlyRelative` 或 `baseFileName`。 |
+| 链接中路径的写法 | 相对路径 | 绝对路径（`fullDirPath`）、相对路径（`onlyRelative`）或仅文件名（`baseFileName`）。 |
 | 包含的文件类型 | `md|canvas` | 用竖线分隔的扩展名。 |
 | 排除的文件夹 | 空 | 每行一个工作区文件夹路径。自动处理会跳过。 |
 | URL 排除正则表达式 | 空 | 每行一个不区分大小写的正则。匹配的 URL 保持不变。 |
