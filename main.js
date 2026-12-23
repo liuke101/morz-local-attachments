@@ -26,7 +26,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   ignoredExt: "cnt|php|htm|html",
   downUnknown: false,
   ExcludedFoldersList: "",
-  useMarkdownLinkFormat: false,
+  useMarkdownLinkFormat: true,
   pathInTags: "fullDirPath",
   removeOrphansCompl: false,
   processCanvas: true,
@@ -798,9 +798,8 @@ function buildImageTag(opts) {
       if (!/^(["']).*\1$/.test(cap)) cap = '"' + cap.replace(/"/g, '\\"') + '"';
       caption = " " + cap;
     }
-    const mdLink = opts.useMarkdownLinkFormat
-      ? `<${opts.pathMdAngle}>`
-      : opts.pathMd;
+    const rawPath = opts.pathMdAngle;
+    const mdLink = /[\s()]/.test(rawPath) ? `<${rawPath}>` : rawPath;
     imageTag = `![${opts.anchor}](${mdLink}${caption})`;
   }
 
@@ -1944,7 +1943,6 @@ async function resolveRemoteMatch(rc, match) {
 
   const { imageTag } = buildImageTag({
     pathWiki: pathInfo.pathWiki,
-    pathMd: pathInfo.pathMd,
     pathMdAngle: pathInfo.pathMdAngle,
     anchor: match.anchor || "",
     caption: match.caption || "",
@@ -1955,7 +1953,6 @@ async function resolveRemoteMatch(rc, match) {
     useMd: rc.settings.useMarkdownLinkFormat,
     useCaptions: rc.settings.useCaptions,
     plainFmPaths: rc.settings.plainFmPaths,
-    useMarkdownLinkFormat: rc.settings.useMarkdownLinkFormat,
     sourceUrl: match.sourceUrl,
     saveSourceUrl: rc.settings.saveSourceUrl,
   });
@@ -1986,7 +1983,6 @@ async function externalizeSvgBlocks(rc, bodyPart) {
     const pathInfo = getRDir(rc.notePath, rc.settings, resolved.fileName);
     const { imageTag } = buildImageTag({
       pathWiki: pathInfo.pathWiki,
-      pathMd: pathInfo.pathMd,
       pathMdAngle: pathInfo.pathMdAngle,
       anchor: "",
       caption: "",
@@ -1994,7 +1990,6 @@ async function externalizeSvgBlocks(rc, bodyPart) {
       useMd: rc.settings.useMarkdownLinkFormat,
       useCaptions: rc.settings.useCaptions,
       plainFmPaths: false,
-      useMarkdownLinkFormat: rc.settings.useMarkdownLinkFormat,
       sourceUrl: "",
       saveSourceUrl: "none",
     });
@@ -2289,8 +2284,8 @@ function buildSettingsSchema(t) {
       ),
       help: t(
         "settings.useMarkdownLinkFormat.help",
-        "Generate ![alt](<path>) with angle brackets instead of ![[path]].",
-        "生成带尖括号的 ![alt](<路径>)，而不是 ![[路径]]。"
+        "Generate ![alt](path) instead of ![[path]]. Angle brackets are added only when the path contains spaces or parentheses.",
+        "生成 ![alt](路径) 而非 ![[路径]]。仅当路径包含空格或括号时使用尖括号。"
       ),
       value: DEFAULT_SETTINGS.useMarkdownLinkFormat,
     },

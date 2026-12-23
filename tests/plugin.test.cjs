@@ -743,6 +743,7 @@ describe("plugin surface", () => {
       }
       const linksGroup = env.schema.find((f) => f.key === "useCaptions").group;
       assert.equal(env.schema.find((f) => f.key === "pathInTags").group, linksGroup);
+      assert.equal(env.schema.find((f) => f.key === "useMarkdownLinkFormat").value, true);
       env.setLanguage("zh");
       const env2 = createEnv({ language: "zh" });
       await env2.activate();
@@ -792,10 +793,10 @@ describe("localize current note", () => {
         assert.ok(files.includes("notes/assets/pic.png"));
         assert.ok(files.includes("notes/assets/wiki.png"));
         assert.ok(files.some((p) => /^notes\/assets\/image-\d{14}\.png$/.test(p)));
-        assert.match(updated, /cover: "!\[\[notes\/assets\/cover\.png\]\]"/);
-        assert.match(updated, /!\[\[notes\/assets\/pic\.png\|alt text\]\]/);
-        assert.match(updated, /!\[\[notes\/assets\/wiki\.png\|300\]\]/);
-        assert.match(updated, /!\[\[notes\/assets\/image-\d{14}\.png\|inline\]\]/);
+        assert.match(updated, /cover: "!\[\]\(notes\/assets\/cover\.png\)"/);
+        assert.match(updated, /!\[alt text\]\(notes\/assets\/pic\.png\)/);
+        assert.match(updated, /!\[\]\(notes\/assets\/wiki\.png\)/);
+        assert.match(updated, /!\[inline\]\(notes\/assets\/image-\d{14}\.png\)/);
         assert.ok(env.requests.some((r) => r.url === "https://cdn.example.com/pic.png"));
         assert.ok(env.requests.every((r) => r.init.method === "GET"));
         assert.ok(env.requests.every((r) => r.init.responseType === "bytes"));
@@ -814,8 +815,8 @@ describe("localize current note", () => {
       const files = Array.from(env.files.keys()).filter((p) => p.startsWith("assets/"));
       assert.equal(files.length, 1, "identical content should share one attachment");
       const updated = env.read("note.md");
-      assert.match(updated, /!\[\[assets\/pic\.png\|a\]\]/);
-      assert.match(updated, /!\[\[assets\/pic\.png\|b\]\]/);
+      assert.match(updated, /!\[a\]\(assets\/pic\.png\)/);
+      assert.match(updated, /!\[b\]\(assets\/pic\.png\)/);
     });
   });
 
@@ -832,14 +833,14 @@ describe("localize current note", () => {
         env.httpHandlers.set("https://cdn.example.com/thumb.jpg", thumb);
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /!\[\[assets\/thumb\.jpg(?:\|[^\]]*)?\]\]/);
+        assert.match(updated, /!\[alt\]\(assets\/thumb\.jpg\)/);
         assert.match(updated, /\[Source\]\(https:\/\/page\.example\.com\/post\)/);
         assert.ok(env.requests.every((r) => r.url !== "https://page.example.com/post"));
       }
     );
   });
 
-  test("rewrites markdown link format with angle brackets and saves source caption", async () => {
+  test("rewrites markdown link format with a plain path and saves source caption as a title", async () => {
     const img = png("x");
     const note = "![alt](https://cdn.example.com/x.png)";
     await withEnv(
@@ -856,7 +857,42 @@ describe("localize current note", () => {
         env.httpHandlers.set("https://cdn.example.com/x.png", img);
         await env.runCommand("localize-current");
         const updated = env.read("dir/note.md");
-        assert.match(updated, /!\[alt\]\(<assets\/x\.png> "https:\/\/cdn\.example\.com\/x\.png"\)/);
+        assert.match(updated, /!\[alt\]\(assets\/x\.png "https:\/\/cdn\.example\.com\/x\.png"\)/);
+      }
+    );
+  });
+
+  test("defaults to plain Markdown image links without angle brackets", async () => {
+    const note = "![alt](https://cdn.example.com/x.png)";
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/x.png", png("x"));
+      await env.runCommand("localize-current");
+      assert.equal(env.read("note.md"), "![alt](assets/x.png)");
+    });
+  });
+
+  test("wraps saved filenames containing spaces in angle brackets", async () => {
+    const note = "![alt](https://cdn.example.com/my%20image.png)";
+    await withEnv({ activePath: "note.md", files: { "note.md": note } }, async (env) => {
+      env.httpHandlers.set("https://cdn.example.com/my%20image.png", png("space"));
+      await env.runCommand("localize-current");
+      assert.ok(env.exists("assets/my image.png"));
+      assert.equal(env.read("note.md"), "![alt](<assets/my image.png>)");
+    });
+  });
+
+  test("uses wiki embeds when Markdown link format is disabled", async () => {
+    const note = "![alt](https://cdn.example.com/x.png)";
+    await withEnv(
+      {
+        activePath: "note.md",
+        files: { "note.md": note },
+        settings: { useMarkdownLinkFormat: false },
+      },
+      async (env) => {
+        env.httpHandlers.set("https://cdn.example.com/x.png", png("x"));
+        await env.runCommand("localize-current");
+        assert.equal(env.read("note.md"), "![[assets/x.png|alt]]");
       }
     );
   });
@@ -911,7 +947,7 @@ describe("localize current note", () => {
         const updated = env.read("note.md");
         assert.ok(updated.includes("cover: https://cdn.example.com/cover.png"));
         assert.ok(!updated.includes("https://cdn.example.com/body.png"));
-        assert.ok(updated.includes("![[assets/body.png|b]]"));
+        assert.ok(updated.includes("![b](assets/body.png)"));
         const bodyRequest = env.requests.find((r) => r.url.includes("body.png"));
         assert.ok(bodyRequest);
         const referer = bodyRequest.init.headers && bodyRequest.init.headers.Referer;
@@ -1016,7 +1052,7 @@ describe("localize current note", () => {
 
         const updated = env.read("notes/note.md");
         assert.ok(!updated.includes(remoteUrl), updated);
-        assert.match(updated, /!\[\[notes\/assets\/banner\.webp(?:\|[^\]]*)?\]\]/);
+        assert.match(updated, /!\[\]\(notes\/assets\/banner\.webp\)/);
 
         const attachment = env.files.get("notes/assets/banner.webp");
         assert.ok(attachment, "expected notes/assets/banner.webp, got: " + Array.from(env.files.keys()).join(", "));
@@ -1097,7 +1133,7 @@ describe("filters and file preservation", () => {
         assert.ok(updated.includes("https://cdn.example.com/page.html"));
         assert.ok(updated.includes("https://cdn.example.com/blob"));
         assert.ok(updated.includes("https://cdn.example.com/tiny.png"));
-        assert.match(updated, /!\[\[assets\/ok\.png\|ok\]\]/);
+        assert.match(updated, /!\[ok\]\(assets\/ok\.png\)/);
         assert.ok(!env.requests.some((r) => r.url.includes("ads.example.com")), "excluded URL must not be fetched");
       }
     );
@@ -1139,7 +1175,7 @@ describe("filters and file preservation", () => {
         await env.runCommand("localize-current");
         assert.equal(env.compressCalls.length, 0);
         assert.deepEqual(Array.from(env.files.get("assets/p.png").bytes), Array.from(img));
-        assert.match(env.read("note.md"), /!\[\[assets\/p\.png\|p\]\]/);
+        assert.match(env.read("note.md"), /!\[p\]\(assets\/p\.png\)/);
       }
     );
   });
@@ -1177,7 +1213,7 @@ describe("filters and file preservation", () => {
         assert.deepEqual(Array.from(env.files.get("notes/assets/old2.png").bytes), Array.from(localPng));
         assert.ok(updated.includes("![[assets/old image.png|200]]"));
         assert.ok(updated.includes("![alt](assets/old2.png)"));
-        assert.match(updated, /!\[\[notes\/assets\/r\.png\|remote\]\]/);
+        assert.match(updated, /!\[remote\]\(notes\/assets\/r\.png\)/);
         assert.ok(env.exists("notes/assets/r.png"));
       }
     );
@@ -1191,7 +1227,7 @@ describe("SVG, HTML and canvas", () => {
       await env.runCommand("localize-current");
       const updated = env.read("note.md");
       assert.ok(!updated.includes("<circle"));
-      assert.match(updated, /!\[\[assets\/image-\d{14}\.svg\]\]/);
+      assert.match(updated, /!\[\]\(assets\/image-\d{14}\.svg\)/);
       assert.ok(updated.includes("```html\n<svg><rect/></svg>\n```"), "code fence SVG must stay untouched");
       const stored = Array.from(env.files.keys()).find((p) => p.endsWith(".svg"));
       assert.ok(stored && stored.startsWith("assets/"));
@@ -1212,7 +1248,7 @@ describe("SVG, HTML and canvas", () => {
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
         assert.ok(!updated.includes("<img"));
-        assert.match(updated, /!\[\[assets\/a\.png\|A\]\]/);
+        assert.match(updated, /!\[A\]\(assets\/a\.png\)/);
       }
     );
   });
@@ -1246,7 +1282,7 @@ describe("SVG, HTML and canvas", () => {
         const updated = env.read("board.canvas");
         const parsed = JSON.parse(updated);
         assert.equal(parsed.nodes[0].url, "assets/pic.png");
-        assert.equal(parsed.nodes[1].text, "![[assets/pic.png|100]]");
+        assert.equal(parsed.nodes[1].text, "![](assets/pic.png)");
         assert.ok(!updated.includes("https://cdn.example.com"));
       }
     );
@@ -1270,8 +1306,8 @@ describe("localize all", () => {
         env.httpHandlers.set("https://cdn.example.com/l.png", png("l"));
         await env.runCommand("localize-all");
         assert.equal(env.confirms.length, 1);
-        assert.match(env.read("a.md"), /!\[\[assets\/a\.png\|a\]\]/);
-        assert.match(env.read("sub/b.md"), /!\[\[sub\/assets\/b\.png\|b\]\]/);
+        assert.match(env.read("a.md"), /!\[a\]\(assets\/a\.png\)/);
+        assert.match(env.read("sub/b.md"), /!\[b\]\(sub\/assets\/b\.png\)/);
         assert.ok(env.exists("a.md") && env.exists("assets/a.png"));
         assert.ok(env.exists("sub/assets/b.png"));
         assert.equal(env.read("locked.md"), "![l](https://cdn.example.com/l.png)");
@@ -1316,9 +1352,9 @@ describe("Morz Images and attachments settings", () => {
         assert.ok(env.exists("assets/pic.png"));
         assert.ok(env.exists("notes/assets/pic.png"));
         assert.ok(env.exists("sub/assets/pic.png"));
-        assert.match(env.read("note.md"), /!\[\[assets\/pic\.png\|a\]\]/);
-        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/pic\.png\|a\]\]/);
-        assert.match(env.read("sub/b.md"), /!\[\[sub\/assets\/pic\.png\|a\]\]/);
+        assert.match(env.read("note.md"), /!\[a\]\(assets\/pic\.png\)/);
+        assert.match(env.read("notes/My Note.md"), /!\[a\]\(notes\/assets\/pic\.png\)/);
+        assert.match(env.read("sub/b.md"), /!\[a\]\(sub\/assets\/pic\.png\)/);
       }
     );
   });
@@ -1334,7 +1370,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/My Note.assets/p.png"));
-        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/My Note\.assets\/p\.png\|p\]\]/);
+        assert.match(env.read("notes/My Note.md"), /!\[p\]\(<notes\/My Note\.assets\/p\.png>\)/);
       }
     );
     await withEnv(
@@ -1352,7 +1388,7 @@ describe("Morz Images and attachments settings", () => {
         await env.runCommand("localize-current");
         const folder = `notes/img/My Note/${year}`;
         assert.ok(env.exists(`${folder}/p.png`));
-        assert.ok(env.read("notes/My Note.md").includes(`![[${folder}/p.png|p]]`));
+        assert.ok(env.read("notes/My Note.md").includes(`![p](<${folder}/p.png>)`));
       }
     );
     await withEnv(
@@ -1365,7 +1401,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/assets/p.png"));
-        assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/p\.png\|p\]\]/);
+        assert.match(env.read("notes/My Note.md"), /!\[p\]\(notes\/assets\/p\.png\)/);
       }
     );
     await withEnv(
@@ -1378,7 +1414,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("media/My Note/p.png"));
-        assert.ok(env.read("notes/My Note.md").includes("![[media/My Note/p.png|p]]"));
+        assert.ok(env.read("notes/My Note.md").includes("![p](<media/My Note/p.png>)"));
       }
     );
   });
@@ -1396,7 +1432,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/clips/p.png"));
-        assert.ok(env.read("notes/post.md").includes("![[notes/clips/p.png|p]]"));
+        assert.ok(env.read("notes/post.md").includes("![p](notes/clips/p.png)"));
       }
     );
     await withEnv(
@@ -1415,7 +1451,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/media/p.png"));
-        assert.ok(env.read("notes/post.md").includes("![[notes/media/p.png|p]]"));
+        assert.ok(env.read("notes/post.md").includes("![p](notes/media/p.png)"));
       }
     );
     await withEnv(
@@ -1446,7 +1482,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/pics/p.png"));
-        assert.ok(env.read("notes/post.md").includes("![[notes/pics/p.png|p]]"));
+        assert.ok(env.read("notes/post.md").includes("![p](notes/pics/p.png)"));
       }
     );
   });
@@ -1465,7 +1501,7 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
         await env.runCommand("localize-current");
         assert.ok(env.exists("notes/stored/p.png"));
-        assert.ok(env.read("notes/post.md").includes("![[notes/stored/p.png|p]]"));
+        assert.ok(env.read("notes/post.md").includes("![p](notes/stored/p.png)"));
       }
     );
     assert.equal(Object.prototype.hasOwnProperty.call(globalThis, "window"), hadWindow);
@@ -1499,7 +1535,7 @@ describe("Morz Images and attachments settings", () => {
           env.httpHandlers.set("https://cdn.example.com/p.png", png("p"));
           await env.runCommand("localize-current");
           assert.ok(env.exists("notes/assets/p.png"));
-          assert.match(env.read("notes/My Note.md"), /!\[\[notes\/assets\/p\.png\|p\]\]/);
+          assert.match(env.read("notes/My Note.md"), /!\[p\]\(notes\/assets\/p\.png\)/);
         }
       );
     } finally {
@@ -1522,8 +1558,8 @@ describe("Morz Images and attachments settings", () => {
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
         assert.ok(env.exists("assets/a-b.png"));
-        assert.match(updated, /!\[\[assets\/a-b\.png\|p\]\]/);
-        assert.match(updated, /!\[\[assets\/image-\d{14}\.png\|g\]\]/);
+        assert.match(updated, /!\[p\]\(assets\/a-b\.png\)/);
+        assert.match(updated, /!\[g\]\(assets\/image-\d{14}\.png\)/);
       }
     );
   });
@@ -1545,8 +1581,8 @@ describe("Morz Images and attachments settings", () => {
         env.httpHandlers.set("https://cdn.example.com/photo.png", png("photo"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /!\[\[assets\/\d{4}-\d{2}-\d{2}-photo\.png\|p\]\]/);
-        assert.match(updated, /!\[\[assets\/\d{4}-\d{2}-\d{2}-\d{6}\.png\|g\]\]/);
+        assert.match(updated, /!\[p\]\(assets\/\d{4}-\d{2}-\d{2}-photo\.png\)/);
+        assert.match(updated, /!\[g\]\(assets\/\d{4}-\d{2}-\d{2}-\d{6}\.png\)/);
       }
     );
     await withEnv(
@@ -1561,7 +1597,7 @@ describe("Morz Images and attachments settings", () => {
         assert.ok(env.exists(`assets/${hash}.png`));
         assert.match(
           env.read("note.md"),
-          new RegExp(`!\\[\\[assets/${hash}\\.png\\|p\\]\\]`)
+          new RegExp(`!\\[p\\]\\(assets/${hash}\\.png\\)`)
         );
       }
     );
@@ -1615,7 +1651,7 @@ describe("Morz Images and attachments settings", () => {
       },
       async (env) => {
         await env.runCommand("localize-current");
-        assert.match(env.read("note.md"), /!\[\[assets\/image-\d{6}\.png\|g\]\]/);
+        assert.match(env.read("note.md"), /!\[g\]\(assets\/image-\d{6}\.png\)/);
       }
     );
   });
@@ -1943,8 +1979,8 @@ describe("file type detection", () => {
         env.httpHandlers.set("https://cdn.example.com/photo", jpg("photo"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /!\[\[assets\/vector\.svg\|s\]\]/);
-        assert.match(updated, /!\[\[assets\/photo\.jpg\|j\]\]/);
+        assert.match(updated, /!\[s\]\(assets\/vector\.svg\)/);
+        assert.match(updated, /!\[j\]\(assets\/photo\.jpg\)/);
       }
     );
   });
@@ -1987,8 +2023,8 @@ describe("edge cases", () => {
         env.httpHandlers.set("https://cdn.example.com/b.png", png("b"));
         await env.runCommand("localize-current");
         const updated = env.read("note.md");
-        assert.match(updated, /cover: "!\[\[assets\/a\.png\|alt\]\]"/);
-        assert.match(updated, /hero: "!\[\[assets\/b\.png\|b\]\]"/);
+        assert.match(updated, /cover: "!\[alt\]\(assets\/a\.png\)"/);
+        assert.match(updated, /hero: "!\[b\]\(assets\/b\.png\)"/);
         assert.ok(!updated.includes("https://"));
         const lines = updated.split("\n");
         assert.ok(lines[1].split('"').length === 3 || lines[1].split('"').length === 1, lines[1]);
@@ -2004,7 +2040,7 @@ describe("edge cases", () => {
         files: {
           "note.md": "![alt](https://cdn.example.com/a.png)\n![[https://cdn.example.com/b.png|300]]",
         },
-        settings: { useCaptions: false },
+        settings: { useCaptions: false, useMarkdownLinkFormat: false },
       },
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
@@ -2051,7 +2087,7 @@ describe("edge cases", () => {
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         await env.runCommand("localize-current");
-        assert.match(env.read("deep/folder/note.md"), /!\[\[a\.png\|a\]\]/);
+        assert.match(env.read("deep/folder/note.md"), /!\[a\]\(a\.png\)/);
       }
     );
     await withEnv(
@@ -2065,7 +2101,7 @@ describe("edge cases", () => {
       async (env) => {
         env.httpHandlers.set("https://cdn.example.com/a.png", png("a"));
         await env.runCommand("localize-current");
-        assert.match(env.read("deep/folder/note.md"), /!\[\[deep\/folder\/assets\/a\.png\|a\]\]/);
+        assert.match(env.read("deep/folder/note.md"), /!\[a\]\(deep\/folder\/assets\/a\.png\)/);
       }
     );
   });
