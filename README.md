@@ -30,7 +30,7 @@ Requires Morz core `0.3.21+`.
 - Extracts inline `<svg>...</svg>` blocks to `.svg` attachments and embeds them.
 - Converts HTML lines to Markdown first (`ctx.markdown.toMarkdown`) when **Convert HTML to Markdown** is enabled.
 - Uses Morz's Images and attachments settings for the attachment folder and new file names, including frontmatter folder overrides.
-- Saves downloads byte for byte. No compression or re-encoding is applied.
+- Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
 - Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries. Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
 - Removes orphaned attachments in a note-specific folder or a chosen workspace folder after confirmation, using trash by default.
@@ -77,6 +77,7 @@ The status bar ribbon button runs **Localize attachments for the current note**.
 | Excluded extensions | `cnt|php|htm|html` | Pipe-separated extensions never downloaded. |
 | Download unknown file types | off | Save unknown content with the `.unknown` extension. |
 | Download attempts per attachment | `2` | Rotates between the URL origin and frontmatter `source` as referer, plus one plain GET fallback. |
+| Image proxy for blocked downloads | `https://images.weserv.nl/?url={url}` | Retried once when the browser blocks a download through CORS. `{url}` becomes the encoded original URL (or is appended if missing). The default proxy may re-encode images. Leave empty to disable. |
 | Minimum file size (KB) | `0` | Skip smaller files. `0` disables the limit. |
 | Remove files completely | off | Permanently delete orphaned files instead of moving them to trash. |
 | Debug logging | off | Console diagnostics. |
@@ -122,9 +123,9 @@ The Morz native SDK does not provide Node/Electron, arbitrary disk access, or Ob
 - Context menu integration uses `ctx.ui.menu` and therefore lives in the editor menu's **Plugins** submenu instead of patching a global menu prototype.
 - Automatic processing reacts to `ctx.active.onChange` (user edits), `ctx.vault` create and modify events, and debounced processing instead of a paste event and interval queue.
 - Obsidian's "Disable additional commands", "Process all new attachments" (moving files out of Obsidian's default attachment folder), and "Do not create Obsidian folder" options are omitted.
-- PNG compression and local PNG renaming are removed. Downloads are saved byte for byte. Morz's own image optimization applies to images inserted in the editor.
+- PNG compression and local PNG renaming are removed. Direct downloads are saved byte for byte; proxied images may be re-encoded by the proxy. Morz's own image optimization applies to images inserted in the editor.
 - Attachment folder sync on note rename is handled by Morz. The plugin does not track note rename or delete events for folders.
-- Web/PWA downloads go through browser `fetch` and therefore require CORS on the target server. The desktop host proxy is not subject to CORS. The manifest declares `http://*` and `https://*` in `network`.
+- Web/PWA downloads go through browser `fetch` and therefore require CORS on the target server. When a fetch fails with a network/CORS error and **Image proxy for blocked downloads** is non-empty, the plugin retries once through that URL template. Normal HTTP errors such as 403 do not use the proxy. Leave the setting empty to disable the fallback. The desktop host proxy is not subject to CORS. The manifest declares `http://*` and `https://*` in `network`.
 
 ## Verification
 

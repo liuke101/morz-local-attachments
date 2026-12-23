@@ -21,6 +21,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   saveSourceUrl: "none",
   convertHtmlToMd: false,
   tryCount: 2,
+  corsProxy: "https://images.weserv.nl/?url={url}",
   filesizeLimit: 0,
   ignoredExt: "cnt|php|htm|html",
   downUnknown: false,
@@ -86,6 +87,7 @@ function normalizeSettings(raw) {
     saveSourceUrl: oneOf("saveSourceUrl", SAVE_SOURCE_URL_VALUES),
     convertHtmlToMd: bool("convertHtmlToMd"),
     tryCount: int("tryCount", 1, 6),
+    corsProxy: str("corsProxy"),
     filesizeLimit: Math.max(0, Number.isFinite(Number(src.filesizeLimit)) ? Math.trunc(Number(src.filesizeLimit)) : DEFAULT_SETTINGS.filesizeLimit),
     ignoredExt: str("ignoredExt"),
     downUnknown: bool("downUnknown"),
@@ -1706,6 +1708,14 @@ async function resolveUniqueName(ctx, dir, baseName, fileExt, bytes) {
   throw new Error(`Cannot generate a unique file name: ${baseName}${ext}`);
 }
 
+function buildProxyUrl(template, link) {
+  const value = String(template == null ? "" : template).trim();
+  if (!value) return "";
+  const encoded = encodeURIComponent(String(link == null ? "" : link));
+  if (value.indexOf("{url}") === -1) return value + encoded;
+  return value.split("{url}").join(encoded);
+}
+
 async function downloadMedia(ctx, link, source, settings) {
   const referers = [];
   try {
@@ -1733,6 +1743,7 @@ async function downloadMedia(ctx, link, source, settings) {
   configs.push({ headers: null });
 
   let lastError = "";
+  let networkError = false;
   const seen = new Set();
   for (let i = 0; i < configs.length; i++) {
     const config = configs[i];
@@ -1756,7 +1767,43 @@ async function downloadMedia(ctx, link, source, settings) {
         error: null,
       };
     } catch (error) {
+      if (error && (error instanceof TypeError || error.name === "TypeError")) {
+        networkError = true;
+      }
       lastError = error && error.message ? String(error.message) : String(error);
+    }
+  }
+  if (networkError) {
+    const proxyUrl = buildProxyUrl(settings.corsProxy, link);
+    if (proxyUrl) {
+      try {
+        const response = await ctx.http.request(proxyUrl, {
+          method: "GET",
+          responseType: "bytes",
+        });
+        if (
+          response &&
+          response.status >= 200 &&
+          response.status < 300 &&
+          response.bytes &&
+          response.bytes.byteLength > 0
+        ) {
+          return {
+            bytes:
+              response.bytes instanceof Uint8Array
+                ? response.bytes
+                : new Uint8Array(response.bytes),
+            error: null,
+          };
+        }
+        debugLog(
+          "CORS proxy returned no usable content:",
+          proxyUrl,
+          response ? "HTTP " + response.status : "no response"
+        );
+      } catch (error) {
+        debugLog("CORS proxy request failed:", proxyUrl, error);
+      }
     }
   }
   return { bytes: null, error: lastError || "Download failed" };
@@ -2347,6 +2394,23 @@ function buildSettingsSchema(t) {
         "下载失败时最多尝试这么多次，在来源域与 frontmatter 'source' 之间轮换 referer。"
       ),
       value: DEFAULT_SETTINGS.tryCount,
+    },
+    {
+      key: "corsProxy",
+      type: "text",
+      group: groupProcessing,
+      label: t(
+        "settings.corsProxy.label",
+        "Image proxy for blocked downloads",
+        "跨域下载中转"
+      ),
+      help: t(
+        "settings.corsProxy.help",
+        "When the browser blocks a download because the target does not allow cross-origin requests, retry through this URL template. {url} is replaced with the encoded original URL, or appended when missing. The default uses images.weserv.nl and may re-encode images. Leave empty to disable.",
+        "当浏览器因目标站点不允许跨域请求而阻止下载时，通过此 URL 模板重试。{url} 会替换为编码后的原始 URL，模板中没有 {url} 时附加在末尾。默认使用 images.weserv.nl，可能重新编码图片。留空可禁用。"
+      ),
+      placeholder: DEFAULT_SETTINGS.corsProxy,
+      value: DEFAULT_SETTINGS.corsProxy,
     },
     {
       key: "filesizeLimit",
