@@ -32,11 +32,11 @@ Requires Morz core `0.3.21+`.
 - Uses Morz's Images and attachments settings for the attachment folder and new file names, including frontmatter folder overrides.
 - Saves direct downloads byte for byte. No compression or re-encoding is applied; images fetched through the CORS proxy may be re-encoded by the proxy.
 - Reuses an existing attachment when the target name and content match. Name collisions get a numeric suffix.
-- Optionally collects attachments referenced from outside a note's attachment folder into that folder during manual localization. **Copy** (default) keeps the originals; **Move** removes them and updates links in other notes that reference them.
+- Optionally collects attachments referenced from outside a note's attachment folder into that folder during manual and automatic localization. **Copy** (default) keeps the originals; **Move** removes them and updates links in other notes that reference them.
 - Uses the frontmatter `source` field as a fallback HTTP `Referer` on retries. Supports URL exclude regexps, extension exclusions, unknown type downloads, and minimum file size filters.
 - Removes orphaned attachments in the current note's folder, in every note's folder, or in a chosen workspace folder after confirmation. Note folders follow Morz's Images and attachments settings. A file is orphaned when no note or canvas references it. Files move to the trash by default.
 - File tree menu: **Localize attachments for this note**.
-- Editor context menu under **Plugins**: **Download this media file**, which downloads only the remote media link at the clicked position.
+- Editor context menu under **Plugins**: **Download this media file**, which downloads only the remote media link at the clicked position and never collects other attachments.
 
 All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and manifest `*I18n`. Settings use `ctx.settings.defineSchema` and the host's grouped settings form.
 
@@ -52,7 +52,7 @@ All user-visible text is bilingual English and Chinese through `ctx.i18n.t` and 
 
 The status bar ribbon button runs **Localize attachments for the current note**.
 
-Manual note-localizing actions (the commands above, the ribbon button, and the file tree menu) also collect attachments from other folders when **Collect attachments from other folders** is enabled. Automatic processing and **Download this media file** never collect external attachments.
+Note-localizing actions (the commands above, the ribbon button, the file tree menu, and automatic processing) also collect attachments from other folders when **Collect attachments from other folders** is enabled. **Download this media file** is the only action that never collects external attachments.
 
 ## Settings
 
@@ -60,12 +60,12 @@ Manual note-localizing actions (the commands above, the ribbon button, and the f
 | --- | --- | --- |
 | Show notifications | on | Notifications on manual and automatic processing. |
 | Context menu: download single file | on | Adds **Download this media file** to the Plugins submenu of the editor context menu. |
-| Automatic processing | off | Process notes on create, modify, and pasted or typed media links. |
+| Automatic processing | off | Process notes on create, modify, and pasted or typed media and local attachment links. |
 | Automatic processing delay (seconds) | `1` | Debounce interval for automatic processing. |
 | Process new notes automatically | on | Process newly created or synced notes. |
 | Process Canvas files | on | Also localize media links in `.canvas` files when they appear in the workspace listing. |
 | Process images in frontmatter | on | Localize YAML frontmatter embeds, bare media URLs, list URLs, and Markdown images. |
-| Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual note localization only. |
+| Collect attachments from other folders | Copy | `off`, `copy` (keep originals), or `move` (remove originals and update links in other notes). Applies to manual and automatic note localization. |
 | Convert HTML to Markdown | off | Convert HTML lines before localizing attachments. |
 | Preserve link captions and sizes | on | Keep alt text, wiki size suffixes, and Markdown titles. |
 | Plain paths in frontmatter | off | Write plain paths in YAML instead of `![[embed]]` values. |
@@ -115,11 +115,11 @@ Morz handles attachment folder sync when a note is renamed. This plugin does not
 
 ## Collecting external attachments
 
-When **Collect attachments from other folders** is set to `copy` or `move`, localizing a note manually looks for local attachments referenced from outside that note's resolved attachment folder and brings them into the folder.
+When **Collect attachments from other folders** is set to `copy` or `move`, localizing a note manually or automatically looks for local attachments referenced from outside that note's resolved attachment folder and brings them into the folder.
 
 - **Copy** (default) writes a copy into the attachment folder and keeps the original file. Collected copies are named using Morz's **Images and attachments** **Insert file rename** setting.
 - **Move** writes the file into the attachment folder using its original file name, rewrites links in other Markdown notes and `.canvas` files so they point to the new location relative to each note, and then removes the original. If another note that references a moved file is read-only, its matched sources are not removed. Frontmatter links in other notes are scanned in this rewrite pass even when **Process images in frontmatter** is off, so moved files do not break them.
-- **Off** disables collection. Automatic processing and single-link downloads never collect.
+- **Off** disables collection. **Download this media file** never collects external attachments.
 - Supported references include Markdown images, linked images, wiki embeds and plain wiki links, HTML `<img>`, plain Markdown links, frontmatter embeds and Markdown images (only when **Process images in frontmatter** is on), and `.canvas` file nodes.
 - Links keep their original syntax: wiki sizes and aliases, Markdown alt text and titles, HTML attributes, and the outer link of linked images are preserved. Paths follow **How to write paths in links**; Markdown paths containing spaces or parentheses are wrapped in angle brackets.
 - Existing files with identical bytes are reused; name collisions get a numeric suffix such as `image (1).png`.

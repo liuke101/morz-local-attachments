@@ -2524,7 +2524,7 @@ async function planNoteTransform(ctx, settings, notePath, content, opts, result)
   }
 
   const collectMode =
-    opts.collect && !opts.singleTarget && settings.collectExternalAttachments !== "off"
+    !opts.singleTarget && settings.collectExternalAttachments !== "off"
       ? settings.collectExternalAttachments
       : "off";
 
@@ -2658,6 +2658,16 @@ function mightContainMedia(content, settings) {
   if (/data:[^)\s"'<>]*,/i.test(text)) return true;
   if (settings.convertHtmlToMd && /<img\b/i.test(text)) return true;
   if (/<svg[\s>][\s\S]*?<\/svg>/i.test(text)) return true;
+  if (settings.collectExternalAttachments !== "off") {
+    const bodyMatches = scanBodyMedia(text);
+    for (let i = 0; i < bodyMatches.length; i++) {
+      if (!bodyMatches[i].isRemote && bodyMatches[i].protocol === "local") return true;
+    }
+    const canvasMatches = scanCanvasFileRefs(text);
+    for (let i = 0; i < canvasMatches.length; i++) {
+      if (canvasMatches[i].protocol === "local") return true;
+    }
+  }
   return false;
 }
 
@@ -2788,8 +2798,8 @@ function buildSettingsSchema(t) {
       ),
       help: t(
         "settings.collectExternalAttachments.help",
-        "When localizing a note manually, collect attachments referenced from outside its attachment folder. Copy keeps the original files; move removes the originals and updates links in other notes that reference them.",
-        "手动本地化笔记时，把引用自附件文件夹外部的附件收集到该笔记的附件文件夹。复制会保留原文件；移动会删除原文件，并更新其他笔记中引用这些附件的链接。"
+        "When localizing a note, manually or automatically, collect attachments referenced from outside its attachment folder. Copy keeps the original files; move removes the originals and updates links in other notes that reference them.",
+        "本地化笔记时（手动或自动），把引用自附件文件夹外部的附件收集到该笔记的附件文件夹。复制会保留原文件；移动会删除原文件，并更新其他笔记中引用这些附件的链接。"
       ),
       value: DEFAULT_SETTINGS.collectExternalAttachments,
     },
@@ -3366,7 +3376,7 @@ module.exports = {
           );
           return;
         }
-        const result = await processNotePath(path, { collect: true });
+        const result = await processNotePath(path, {});
         reportResult(result, path, true);
       } catch (error) {
         reportError(error);
@@ -3417,7 +3427,7 @@ module.exports = {
             const stat =
               typeof ctx.vault.stat === "function" ? await ctx.vault.stat(path) : null;
             if (stat && stat.readonly) continue;
-            const res = await processNotePath(path, { collect: true });
+            const res = await processNotePath(path, {});
             if (hadWork(res)) changedCount++;
             downloaded += res.downloaded + res.collected;
             failedAttachments += res.failed;
@@ -4069,7 +4079,7 @@ module.exports = {
             );
             return;
           }
-          const result = await processNotePath(target.path, { collect: true });
+          const result = await processNotePath(target.path, {});
           reportResult(result, target.path, true);
         } catch (error) {
           reportError(error);
@@ -4106,7 +4116,10 @@ module.exports = {
           const inserted = (change.changes || [])
             .map((item) => (item && item.insert ? String(item.insert) : ""))
             .join("");
-          if (!/(https?:\/\/|data:|<img|<svg|!\[|\[\[|<)/i.test(inserted)) return;
+          const insertedHasMedia = /(https?:\/\/|data:|<img|<svg|!\[|\[\[|<|\[[^\]\r\n]*\]\(|"file"\s*:)/i.test(
+            inserted
+          );
+          if (!insertedHasMedia) return;
           const path = getActivePath();
           if (!path) return;
           if (!isIncludedFile(path, settings)) return;

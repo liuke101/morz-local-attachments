@@ -2506,6 +2506,7 @@ describe("collect external attachments", () => {
       ]);
       assert.match(field.label, /Collect attachments from other folders/i);
       assert.ok(field.help && /copy/i.test(field.help) && /move/i.test(field.help));
+      assert.match(field.help, /automatic/i);
     });
     const envZh = createEnv({ language: "zh" });
     await envZh.activate();
@@ -2521,6 +2522,7 @@ describe("collect external attachments", () => {
       ]);
       assert.match(field.label, /收集其他文件夹中的附件/);
       assert.ok(field.help && field.help.length > 0);
+      assert.match(field.help, /自动/);
       assert.deepEqual(envZh.i18nIssues, [], "all i18n calls must provide en and zh");
     } finally {
       envZh.deactivate();
@@ -2623,7 +2625,7 @@ describe("collect external attachments", () => {
     );
   });
 
-  test("automatic processing does not collect external attachments", async () => {
+  test("automatic processing downloads remote media and collects external attachments", async () => {
     const remote = png("remote");
     const local = png("local");
     await withEnv(
@@ -2645,12 +2647,102 @@ describe("collect external attachments", () => {
         const updated = env.read("notes/a.md");
         assert.equal(
           updated,
-          "![remote](assets/r.png)\n![local](shared/pic.png)"
+          "![remote](assets/r.png)\n![local](assets/pic.png)"
         );
         assert.ok(env.exists("notes/assets/r.png"));
-        assert.ok(!env.exists("notes/assets/pic.png"));
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/r.png").bytes),
+          Array.from(remote)
+        );
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(local)
+        );
         assert.ok(env.exists("shared/pic.png"));
+        assert.deepEqual(env.removeCalls, []);
         assert.equal(env.requests.length, 1);
+      }
+    );
+  });
+
+  test("automatic processing collects local attachments in notes without remote media", async () => {
+    const local = png("local-only");
+    await withEnv(
+      {
+        files: {
+          "notes/a.md": "![local](shared/pic.png)",
+          "shared/pic.png": local,
+        },
+        settings: { realTimeUpdate: true, collectExternalAttachments: "copy" },
+      },
+      async (env) => {
+        env.emitVault("modify", "notes/a.md");
+        await env.flushDebounced();
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(local)
+        );
+        assert.equal(env.read("notes/a.md"), "![local](assets/pic.png)");
+        assert.ok(env.exists("shared/pic.png"));
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("automatic processing collects pasted local markdown links", async () => {
+    const doc = new TextEncoder().encode("%PDF-1.4 doc");
+    const pasted = "[doc](shared/doc.pdf)";
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "",
+          "shared/doc.pdf": doc,
+        },
+        settings: { realTimeUpdate: true, collectExternalAttachments: "copy" },
+      },
+      async (env) => {
+        env.emitActiveChange([{ from: 0, to: 0, insert: pasted }], "user");
+        env.write("notes/a.md", pasted);
+        await env.flushDebounced();
+        assert.ok(env.exists("notes/assets/doc.pdf"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/doc.pdf").bytes),
+          Array.from(doc)
+        );
+        assert.equal(env.read("notes/a.md"), "[doc](assets/doc.pdf)");
+        assert.ok(env.exists("shared/doc.pdf"));
+        assert.equal(env.requests.length, 0);
+      }
+    );
+  });
+
+  test("automatic processing in move mode moves attachments and rewrites other notes", async () => {
+    const pic = png("move-auto");
+    await withEnv(
+      {
+        activePath: "notes/a.md",
+        files: {
+          "notes/a.md": "![pic](shared/pic.png)",
+          "other/b.md": "![b](../shared/pic.png)",
+          "shared/pic.png": pic,
+        },
+        settings: { realTimeUpdate: true, collectExternalAttachments: "move" },
+      },
+      async (env) => {
+        env.emitVault("modify", "notes/a.md");
+        await env.flushDebounced();
+        assert.ok(env.exists("notes/assets/pic.png"));
+        assert.deepEqual(
+          Array.from(env.files.get("notes/assets/pic.png").bytes),
+          Array.from(pic)
+        );
+        assert.ok(!env.exists("shared/pic.png"));
+        assert.equal(env.read("notes/a.md"), "![pic](assets/pic.png)");
+        assert.equal(env.read("other/b.md"), "![b](../notes/assets/pic.png)");
+        assert.equal(env.requests.length, 0);
       }
     );
   });
